@@ -30,15 +30,18 @@
 // 时位置变了，旧的修正量不清掉就越叠越偏。v8 只清了横向，纵向还留着。
 // v12 改成把修正量记在 view 身上，每次先减掉旧的再重算，不再累积。
 //
+// v13（2026-12-02）：v12 编译失败——两个 static const char 键没写初始值，
+// C++ 不允许 const 对象默认初始化。修法：两处都加上 = 0。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV12-20261202
+// DKDuoAvoidanceV13-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV12-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV13-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -117,8 +120,8 @@ static void DKDuoForceVisible(UIView *view) {
 // 如果不清掉就越叠越偏（诊断里栈的 transform ty 叠到了 5000 多，按钮被推出屏幕）。
 // 所以把上一次的修正量（dx, dy）记在 view 身上，每次先减掉旧的再重算，
 // 修正量永远从零开始算，不会累积。DYKiller 自己的上下移不受影响（只减我自己的）。
-static const char kDKDuoClampDxKey;
-static const char kDKDuoClampDyKey;
+static const char kDKDuoClampDxKey = 0;
+static const char kDKDuoClampDyKey = 0;
 
 static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     if (!view || !view.window) return;
