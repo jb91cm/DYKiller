@@ -14,13 +14,13 @@
 // 原生侧栏本身（只有一个没图标的标签那个）不动，用户说了那不是要修的。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV4-20261202
+// DKDuoAvoidanceV5-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV4-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV5-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -151,7 +151,17 @@ static NSArray<UIView *> *DKDuoDouyinTabButtons(void) {
     return buttons;
 }
 
+// 从 view 的响应链往上找 UITabBarController（照搬 DYKiller 的做法）。
+static UITabBarController *DKDuoControllerForView(UIView *view) {
+    for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:UITabBarController.class]) return (UITabBarController *)responder;
+    }
+    return nil;
+}
+
 // 按标题（首页/朋友/消息/我）或下标，找到侧栏 item 对应的抖音真按钮，点它。
+// 必须走抖音底栏控制器的 tabBarButtonDidTouchUpInside:gestureRecognizer: 回调
+// 并回传按钮的手势，只调 sendActionsForControlEvents 切不了页（DYKiller 的注释）。
 static void DKDuoTapDouyinTab(UITabBarItem *item, NSUInteger index) {
     NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
     if (buttons.count == 0) return;
@@ -165,6 +175,18 @@ static void DKDuoTapDouyinTab(UITabBarItem *item, NSUInteger index) {
     }
     if (!target && index < buttons.count) target = buttons[index];
     if (!target) return;
+    UIView *douyinBar = target;
+    while (douyinBar.superview && ![NSStringFromClass(douyinBar.class) isEqualToString:@"AWENormalModeTabBar"]) {
+        douyinBar = douyinBar.superview;
+    }
+    UITabBarController *controller = DKDuoControllerForView(douyinBar);
+    SEL selector = NSSelectorFromString(@"tabBarButtonDidTouchUpInside:gestureRecognizer:");
+    if (controller && [controller respondsToSelector:selector]) {
+        id gesture = DKDuoValue(target, @"singleTapGes");
+        ((void (*)(id, SEL, id, id))objc_msgSend)(controller, selector, target, gesture);
+        return;
+    }
+    // 兜底：控制器回调不可用时，再试一次 UIControl 点按。
     if ([target isKindOfClass:UIControl.class]) {
         [(UIControl *)target sendActionsForControlEvents:UIControlEventTouchUpInside];
     }
@@ -185,22 +207,32 @@ static void DKDuoTapDouyinTab(UITabBarItem *item, NSUInteger index) {
 static DKDuoSideBarProxy *gDKDuoSideBarProxy = nil;
 static UITabBar *gDKDuoSideBar = nil;
 
-// 在窗口里找系统侧栏：竖着的（高 > 宽）、靠右边的 UITabBar。
+// 在 view 的子树里收集所有 UITabBar（含子类，系统侧栏可能是 UITabBar 的子类）。
+static void DKDuoCollectTabBars(UIView *view, NSMutableArray<UITabBar *> *out) {
+    if (!view) return;
+    if ([view isKindOfClass:UITabBar.class]) [out addObject:(UITabBar *)view];
+    for (UIView *sub in view.subviews) DKDuoCollectTabBars(sub, out);
+}
+
+// 在所有窗口里找系统侧栏：竖着的（高 > 宽）、靠右边的 UITabBar。
+// 侧栏可能不在抖音自己的窗口里，所以要搜全部窗口。
 // 返回找到的侧栏（可能就是 gBar 本体，也可能是一个独立的镜像栏）。
-static UITabBar *DKDuoFindSideBarInWindow(UIWindow *window) {
-    if (!window) return nil;
-    CGFloat winW = CGRectGetWidth(window.bounds);
-    if (winW < 1) return nil;
-    NSMutableArray<UIView *> *bars = [NSMutableArray array];
-    DKDuoCollectClass(window, @"UITabBar", bars);
-    for (UIView *candidate in bars) {
-        if (candidate.hidden || candidate.alpha < 0.01) continue;
-        CGRect f = [candidate convertRect:candidate.bounds toView:nil];
-        CGFloat w = CGRectGetWidth(f), h = CGRectGetHeight(f);
-        if (w < 1 || h < w * 1.5) continue;          // 必须是竖着的
-        if (CGRectGetMinX(f) < winW * 0.6) continue; // 必须靠右
-        if ([(UITabBar *)candidate items].count == 0) continue;
-        return (UITabBar *)candidate;
+static UITabBar *DKDuoFindSideBar(void) {
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        if (!window || window.hidden || window.alpha < 0.01) continue;
+        CGFloat winW = CGRectGetWidth(window.bounds);
+        if (winW < 1) continue;
+        NSMutableArray<UITabBar *> *bars = [NSMutableArray array];
+        DKDuoCollectTabBars(window, bars);
+        for (UITabBar *candidate in bars) {
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            CGRect f = [candidate convertRect:candidate.bounds toView:nil];
+            CGFloat w = CGRectGetWidth(f), h = CGRectGetHeight(f);
+            if (w < 1 || h < w * 1.5) continue;          // 必须是竖着的
+            if (CGRectGetMinX(f) < winW * 0.6) continue; // 必须靠右
+            if (candidate.items.count == 0) continue;
+            return candidate;
+        }
     }
     return nil;
 }
@@ -231,7 +263,7 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
     UIWindow *window = self.window;
     if (!window) return;
 
-    UITabBar *sideBar = DKDuoFindSideBarInWindow(window);
+    UITabBar *sideBar = DKDuoFindSideBar();
     UITabBar *glassBar = DKDuoFindGlassBar(self);
 
     if (sideBar) {
