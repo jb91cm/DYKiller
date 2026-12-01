@@ -14,13 +14,13 @@
 // 原生侧栏本身（只有一个没图标的标签那个）不动，用户说了那不是要修的。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV6-20261202
+// DKDuoAvoidanceV7-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV6-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV7-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -367,3 +367,72 @@ static void DKDuoFixStack(UIView *stack) {
     if (avatar) DKDuoForceVisible(avatar);
 }
 %end
+
+#pragma mark - 诊断报告
+
+// 供调试探针（DKTabBarProbe）调用：只读采集 Duo 侧栏适配的运行时状态，
+// 让用户在扳手里直接看到，不用盲猜。
+NSString *DKDuoAvoidanceStatus(void) {
+    NSMutableString *out = [NSMutableString string];
+    NSArray<UIWindow *> *windows = UIApplication.sharedApplication.windows;
+    [out appendFormat:@"窗口数=%lu\n", (unsigned long)windows.count];
+    for (UIWindow *w in windows) {
+        [out appendFormat:@"  窗口 %@ frame=%@ key=%@ hidden=%@\n",
+            NSStringFromClass(w.class), NSStringFromCGRect(w.frame),
+            w.isKeyWindow ? @"YES" : @"NO", w.hidden ? @"YES" : @"NO"];
+    }
+
+    // 所有 UITabBar（含子类），逐个列出。
+    NSMutableArray<UITabBar *> *allBars = [NSMutableArray array];
+    for (UIWindow *w in windows) DKDuoCollectTabBars(w, allBars);
+    [out appendFormat:@"UITabBar 总数=%lu\n", (unsigned long)allBars.count];
+    for (UITabBar *bar in allBars) {
+        CGRect f = bar.window ? [bar convertRect:bar.bounds toView:nil] : bar.frame;
+        [out appendFormat:@"  %@ frame=%@ hidden=%@ alpha=%.2f items=%lu delegate=%@\n",
+            NSStringFromClass(bar.class), NSStringFromCGRect(f),
+            bar.hidden ? @"YES" : @"NO", bar.alpha,
+            (unsigned long)bar.items.count,
+            bar.delegate ? NSStringFromClass(((NSObject *)bar.delegate).class) : @"(nil)"];
+    }
+
+    [out appendFormat:@"侧栏已找到=%@ 代理已挂=%@\n",
+        gDKDuoSideBar ? @"YES" : @"NO",
+        gDKDuoSideBarProxy ? @"YES" : @"NO"];
+    if (gDKDuoSideBar) {
+        [out appendFormat:@"  侧栏 frame=%@ items=%lu delegate=%@\n",
+            NSStringFromCGRect([gDKDuoSideBar convertRect:gDKDuoSideBar.bounds toView:nil]),
+            (unsigned long)gDKDuoSideBar.items.count,
+            gDKDuoSideBar.delegate ? NSStringFromClass(((NSObject *)gDKDuoSideBar.delegate).class) : @"(nil)"];
+        for (UITabBarItem *item in gDKDuoSideBar.items) {
+            [out appendFormat:@"    侧栏项 title=%@\n", item.title ?: @"(nil)"];
+        }
+    }
+
+    // 抖音真按钮。
+    NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
+    [out appendFormat:@"抖音真按钮数=%lu\n", (unsigned long)buttons.count];
+    for (UIView *b in buttons) {
+        CGRect f = b.window ? [b convertRect:b.bounds toView:nil] : b.frame;
+        [out appendFormat:@"  %@ label=%@ validIndex=%@ frame=%@ hidden=%@\n",
+            NSStringFromClass(b.class), b.accessibilityLabel ?: @"(nil)",
+            DKDuoValue(b, @"validIndex") ?: @"(nil)", NSStringFromCGRect(f),
+            b.hidden ? @"YES" : @"NO"];
+    }
+
+    // 当前播放页的互动栈状态。
+    UIWindow *keyWindow = UIApplication.sharedApplication.keyWindow;
+    UIView *root = keyWindow.rootViewController.view;
+    NSMutableArray<UIView *> *stacks = [NSMutableArray array];
+    if (root) DKDuoCollectClass(root, @"AWEElementStackView", stacks);
+    [out appendFormat:@"AWEElementStackView 数=%lu\n", (unsigned long)stacks.count];
+    for (UIView *stack in stacks) {
+        if (!DKDuoIsRightStack(stack) && !DKDuoFindClass(stack, @"AWEPlayInteractionDescriptionLabel")) continue;
+        CGRect f = stack.window ? [stack convertRect:stack.bounds toView:nil] : stack.frame;
+        [out appendFormat:@"  %@ label=%@ frame=%@ hidden=%@ alpha=%.2f transform=%@\n",
+            DKDuoIsRightStack(stack) ? @"右栈" : @"标题栈",
+            stack.accessibilityLabel ?: @"(nil)", NSStringFromCGRect(f),
+            stack.hidden ? @"YES" : @"NO", stack.alpha,
+            NSStringFromCGAffineTransform(stack.transform)];
+    }
+    return out;
+}

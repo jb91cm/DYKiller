@@ -47,6 +47,9 @@
 #import <objc/runtime.h>
 #import <math.h>
 
+// Duo 侧栏适配的诊断（定义在 DKDuoAvoidance.xm）。
+extern NSString *DKDuoAvoidanceStatus(void);
+
 #pragma mark - 采集小工具
 
 static id DKProbeValue(id object, NSString *key) {
@@ -1191,6 +1194,9 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 调整范围 -----\n"];
     [out appendString:DKAdjustRangeStatus()];
+
+    [out appendString:@"\n----- Duo 侧栏适配 -----\n"];
+    [out appendString:DKDuoAvoidanceStatus()];
 
     UITabBarController *controller = DKProbeTabBarController();
     if (!controller) {
