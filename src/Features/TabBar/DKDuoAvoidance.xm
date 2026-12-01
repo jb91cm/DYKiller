@@ -14,13 +14,13 @@
 // 原生侧栏本身（只有一个没图标的标签那个）不动，用户说了那不是要修的。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV7-20261202
+// DKDuoAvoidanceV8-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV7-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV8-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -95,12 +95,18 @@ static void DKDuoForceVisible(UIView *view) {
 //  - 其余情况不动，不和抖音原生布局、DYKiller 的上下移打架。
 // 用“在现有 transform 基础上叠加平移”的方式修正，不覆盖 transform，
 // 这样 DYKiller 的上下移（垂直平移）能继续生效。
+// 折叠/展开切换时窗口尺寸会变：先清掉上一次尺寸留下的横向位移（只保留纵向），
+// 再按新尺寸重算，不然旧的横向位移会把按钮推到错误的位置。
+// DYKiller 只给栈加纵向平移，所以 transform 里的 tx 一定是之前留下的旧修正。
 static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     if (!view || !view.window) return;
     UIWindow *window = view.window;
     CGFloat winW = CGRectGetWidth(window.bounds);
     CGFloat winH = CGRectGetHeight(window.bounds);
     if (winW < 1 || winH < 1) return;
+
+    CGAffineTransform t = view.transform;
+    if (t.tx != 0) view.transform = CGAffineTransformMakeTranslation(0, t.ty);
 
     CGRect winFrame = [view convertRect:view.bounds toView:nil];
     if (CGRectIsEmpty(winFrame) || CGRectIsNull(winFrame)) return;
