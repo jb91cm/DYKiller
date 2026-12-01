@@ -13,15 +13,21 @@
 //     强制显示 + 把跑出屏幕的夹回可见区；发作品按钮（+）从顶部移回底部。
 // 原生侧栏本身（只有一个没图标的标签那个）不动，用户说了那不是要修的。
 //
+// v10（2026-12-02）：诊断（扳手导出）证明系统侧栏根本不是 UITabBar，
+// 而是一个 SwiftUI 托盘：UIPlatformGlassInteractionView（48x212，右边缘）
+// 里面是 _UITabBarItemPlatterView，装着 4 个 _UITabButton（44x58）。
+// 所以按 UITabBar 找永远找不到（v5 的教训）。v10 改按托盘找侧栏，
+// 并直接钩 _UITabButton 的点按转发到抖音真按钮；删掉 UITabBar 代理。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV9-20261202
+// DKDuoAvoidanceV10-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV9-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV10-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -199,49 +205,86 @@ static void DKDuoTapDouyinTab(UITabBarItem *item, NSUInteger index) {
     }
 }
 
-#pragma mark - 侧栏代理
+#pragma mark - 侧栏：SwiftUI 托盘检测
 
-// 系统侧栏那个竖着的 UITabBar 的代理：点哪个标签，就去点抖音对应的真按钮。
-@interface DKDuoSideBarProxy : NSObject <UITabBarDelegate>
-@end
+// 系统侧栏根本不是 UITabBar（诊断已证实），而是一个 SwiftUI 托盘。
+// 找到的侧栏托盘（_UITabBarItemPlatterView），没找到是 nil。
+// 注意：_UITabBarItemPlatterView 是 Swift 类，类名带 UIKit. 前缀，
+// 所以按后缀匹配，不能用 isEqualToString。
+static UIView *gDKDuoSideBar = nil;
 
-@implementation DKDuoSideBarProxy
-- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
-    DKDuoTapDouyinTab(item, [tabBar.items indexOfObjectIdenticalTo:item]);
+// 在 view 的子树里收集所有类名以 suffix 结尾的视图（Swift 类带模块前缀）。
+static void DKDuoCollectClassSuffix(UIView *view, NSString *suffix, NSMutableArray<UIView *> *out) {
+    if (!view) return;
+    if ([NSStringFromClass(view.class) hasSuffix:suffix]) [out addObject:view];
+    for (UIView *sub in view.subviews) DKDuoCollectClassSuffix(sub, suffix, out);
 }
-@end
 
-static DKDuoSideBarProxy *gDKDuoSideBarProxy = nil;
-static UITabBar *gDKDuoSideBar = nil;
+// 从 view 往上找第一个类名以 suffix 结尾的祖先视图（含自己）。
+static UIView *DKDuoFindAncestorSuffix(UIView *view, NSString *suffix) {
+    for (UIView *v = view; v; v = v.superview) {
+        if ([NSStringFromClass(v.class) hasSuffix:suffix]) return v;
+    }
+    return nil;
+}
 
-// 在 view 的子树里收集所有 UITabBar（含子类，系统侧栏可能是 UITabBar 的子类）。
+// 在 view 的子树里收集所有 UITabBar（含子类，诊断用）。
 static void DKDuoCollectTabBars(UIView *view, NSMutableArray<UITabBar *> *out) {
     if (!view) return;
     if ([view isKindOfClass:UITabBar.class]) [out addObject:(UITabBar *)view];
     for (UIView *sub in view.subviews) DKDuoCollectTabBars(sub, out);
 }
 
-// 在所有窗口里找系统侧栏：竖着的（高 > 宽）、靠右边的 UITabBar。
-// 侧栏可能不在抖音自己的窗口里，所以要搜全部窗口。
-// 返回找到的侧栏（可能就是 gBar 本体，也可能是一个独立的镜像栏）。
-static UITabBar *DKDuoFindSideBar(void) {
+// 在所有窗口里找系统侧栏托盘：竖着的（高 > 宽×1.5）、靠右边的
+// _UITabBarItemPlatterView。诊断里它在 {{879, 433}, {48, 212}}。
+static UIView *DKDuoFindSideBarPlatter(void) {
     for (UIWindow *window in UIApplication.sharedApplication.windows) {
         if (!window || window.hidden || window.alpha < 0.01) continue;
         CGFloat winW = CGRectGetWidth(window.bounds);
         if (winW < 1) continue;
-        NSMutableArray<UITabBar *> *bars = [NSMutableArray array];
-        DKDuoCollectTabBars(window, bars);
-        for (UITabBar *candidate in bars) {
+        NSMutableArray<UIView *> *platters = [NSMutableArray array];
+        DKDuoCollectClassSuffix(window, @"_UITabBarItemPlatterView", platters);
+        for (UIView *candidate in platters) {
             if (candidate.hidden || candidate.alpha < 0.01) continue;
             CGRect f = [candidate convertRect:candidate.bounds toView:nil];
             CGFloat w = CGRectGetWidth(f), h = CGRectGetHeight(f);
             if (w < 1 || h < w * 1.5) continue;          // 必须是竖着的
             if (CGRectGetMinX(f) < winW * 0.6) continue; // 必须靠右
-            if (candidate.items.count == 0) continue;
             return candidate;
         }
     }
     return nil;
+}
+
+// 判断一个按钮是不是在侧栏托盘里（竖托盘、靠右）。底栏玻璃条的托盘是横的，不算。
+static UIView *DKDuoSideBarPlatterForButton(UIView *button) {
+    if (!button || !button.window) return nil;
+    UIView *platter = DKDuoFindAncestorSuffix(button, @"_UITabBarItemPlatterView");
+    if (!platter) return nil;
+    CGRect f = [platter convertRect:platter.bounds toView:nil];
+    CGFloat w = CGRectGetWidth(f), h = CGRectGetHeight(f);
+    if (w < 1 || h < w * 1.5) return nil; // 必须是竖着的
+    CGFloat winW = CGRectGetWidth(button.window.bounds);
+    if (CGRectGetMinX(f) < winW * 0.6) return nil; // 必须靠右
+    return platter;
+}
+
+// 侧栏托盘里一个标签有两个 _UITabButton 副本（y 相同），按不同的 y 排第几算下标。
+static NSInteger DKDuoSideBarButtonIndex(UIView *button, UIView *platter) {
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    DKDuoCollectClass(platter, @"_UITabButton", buttons);
+    NSMutableArray<NSNumber *> *ys = [NSMutableArray array];
+    for (UIView *b in buttons) {
+        CGRect f = [b convertRect:b.bounds toView:platter];
+        NSNumber *y = @(round(CGRectGetMinY(f)));
+        if (![ys containsObject:y]) [ys addObject:y];
+    }
+    [ys sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        return [a compare:b];
+    }];
+    CGRect selfFrame = [button convertRect:button.bounds toView:platter];
+    NSNumber *selfY = @(round(CGRectGetMinY(selfFrame)));
+    return [ys indexOfObject:selfY];
 }
 
 // 在抖音底栏里找 DYKiller 的玻璃栏 gBar：横着的、有 items 的 UITabBar。
@@ -270,18 +313,13 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
     UIWindow *window = self.window;
     if (!window) return;
 
-    UITabBar *sideBar = DKDuoFindSideBar();
     UITabBar *glassBar = DKDuoFindGlassBar(self);
 
-    if (sideBar) {
-        // 侧栏出现：给它挂上代理，让点按有功能。
-        if (!gDKDuoSideBarProxy) gDKDuoSideBarProxy = [[DKDuoSideBarProxy alloc] init];
-        if (sideBar.delegate != gDKDuoSideBarProxy) sideBar.delegate = gDKDuoSideBarProxy;
-        gDKDuoSideBar = sideBar;
-        // 侧栏和玻璃栏是两个东西时，把底部的玻璃栏藏掉（整个移过去）。
-        if (glassBar && glassBar != sideBar) {
-            if (!glassBar.hidden) glassBar.hidden = YES;
-        }
+    UIView *sideBarPlatter = DKDuoFindSideBarPlatter();
+    if (sideBarPlatter) {
+        // 侧栏出现：把底部的玻璃栏藏掉（整个移过去，不留两份）。
+        gDKDuoSideBar = sideBarPlatter;
+        if (glassBar && !glassBar.hidden) glassBar.hidden = YES;
     } else {
         // 没有侧栏：恢复底部玻璃栏。
         gDKDuoSideBar = nil;
@@ -299,6 +337,21 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
         }
     }
     (void)kDKDuoV4Marker;
+}
+%end
+
+// 侧栏按钮点按转发：_UITabButton 是 UIControl，点按会走
+// sendActionsForControlEvents:。只拦截侧栏托盘里的按钮（竖托盘、靠右），
+// 按它在托盘里的上下顺序算出是第几个标签，转发去点抖音对应的真按钮。
+// 底栏玻璃条里的按钮不动（那是横托盘，DYKiller 自己的代理在管）。
+%hook _UITabButton
+- (void)sendActionsForControlEvents:(UIControlEvents)controlEvents {
+    UIView *platter = DKDuoSideBarPlatterForButton(self);
+    if (platter) {
+        NSInteger index = DKDuoSideBarButtonIndex(self, platter);
+        if (index >= 0) DKDuoTapDouyinTab(nil, (NSUInteger)index);
+    }
+    %orig;
 }
 %end
 
@@ -402,18 +455,26 @@ NSString *DKDuoAvoidanceStatus(void) {
             bar.delegate ? NSStringFromClass(((NSObject *)bar.delegate).class) : @"(nil)"];
     }
 
-    [out appendFormat:@"侧栏已找到=%@ 代理已挂=%@\n",
-        gDKDuoSideBar ? @"YES" : @"NO",
-        gDKDuoSideBarProxy ? @"YES" : @"NO"];
-    if (gDKDuoSideBar) {
-        [out appendFormat:@"  侧栏 frame=%@ items=%lu delegate=%@\n",
-            NSStringFromCGRect([gDKDuoSideBar convertRect:gDKDuoSideBar.bounds toView:nil]),
-            (unsigned long)gDKDuoSideBar.items.count,
-            gDKDuoSideBar.delegate ? NSStringFromClass(((NSObject *)gDKDuoSideBar.delegate).class) : @"(nil)"];
-        for (UITabBarItem *item in gDKDuoSideBar.items) {
-            [out appendFormat:@"    侧栏项 title=%@\n", item.title ?: @"(nil)"];
+    // 侧栏托盘（SwiftUI 托盘，不是 UITabBar）。
+    UIView *platter = DKDuoFindSideBarPlatter();
+    [out appendFormat:@"侧栏托盘已找到=%@\n", platter ? @"YES" : @"NO"];
+    if (platter) {
+        [out appendFormat:@"  托盘 %@ frame=%@ hidden=%@ alpha=%.2f\n",
+            NSStringFromClass(platter.class),
+            NSStringFromCGRect([platter convertRect:platter.bounds toView:nil]),
+            platter.hidden ? @"YES" : @"NO", platter.alpha];
+        NSMutableArray<UIView *> *tabButtons = [NSMutableArray array];
+        DKDuoCollectClass(platter, @"_UITabButton", tabButtons);
+        [out appendFormat:@"  侧栏按钮数=%lu\n", (unsigned long)tabButtons.count];
+        for (UIView *b in tabButtons) {
+            CGRect f = [b convertRect:b.bounds toView:nil];
+            [out appendFormat:@"    _UITabButton frame=%@ 下标=%ld hidden=%@\n",
+                NSStringFromCGRect(f), (long)DKDuoSideBarButtonIndex(b, platter),
+                b.hidden ? @"YES" : @"NO"];
         }
     }
+    [out appendFormat:@"玻璃栏已隐藏=%@\n",
+        gDKDuoSideBar ? @"YES(侧栏在，底栏应藏)" : @"NO(无侧栏，底栏应显示)"];
 
     // 抖音真按钮。
     NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
