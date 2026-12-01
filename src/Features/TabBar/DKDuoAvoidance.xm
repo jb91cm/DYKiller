@@ -19,15 +19,19 @@
 // 所以按 UITabBar 找永远找不到（v5 的教训）。v10 改按托盘找侧栏，
 // 并直接钩 _UITabButton 的点按转发到抖音真按钮；删掉 UITabBar 代理。
 //
+// v11（2026-12-02）：v10 编译失败——%hook _UITabButton 里的 self 是
+// _UITabButton *，编译器不知道它是 UIView 的子类，不能直接传给
+// UIView * 参数。修法：两处调用都显式转成 (UIView *)self。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV10-20261202
+// DKDuoAvoidanceV11-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV10-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV11-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -346,9 +350,9 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 // 底栏玻璃条里的按钮不动（那是横托盘，DYKiller 自己的代理在管）。
 %hook _UITabButton
 - (void)sendActionsForControlEvents:(UIControlEvents)controlEvents {
-    UIView *platter = DKDuoSideBarPlatterForButton(self);
+    UIView *platter = DKDuoSideBarPlatterForButton((UIView *)self);
     if (platter) {
-        NSInteger index = DKDuoSideBarButtonIndex(self, platter);
+        NSInteger index = DKDuoSideBarButtonIndex((UIView *)self, platter);
         if (index >= 0) DKDuoTapDouyinTab(nil, (NSUInteger)index);
     }
     %orig;
