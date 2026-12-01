@@ -14,13 +14,14 @@
 // 原生侧栏本身（只有一个没图标的标签那个）不动，用户说了那不是要修的。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV8-20261202
+// DKDuoAvoidanceV9-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
+#import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV8-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV9-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
