@@ -23,15 +23,22 @@
 // _UITabButton *，编译器不知道它是 UIView 的子类，不能直接传给
 // UIView * 参数。修法：两处调用都显式转成 (UIView *)self。
 //
+// v12（2026-12-02）：用户说 v6 没用——装过 v9（里面有 v6），有的视频
+// 还是不显示互动按钮。诊断（v9 的扳手导出）证明了原因：栈不是被隐藏
+// （hidden=NO，alpha=1），而是 transform 的 ty 叠到了 5000 多，
+// 按钮被推出屏幕外。根因是我的夹回修正用“叠加平移”，切视频、折叠展开
+// 时位置变了，旧的修正量不清掉就越叠越偏。v8 只清了横向，纵向还留着。
+// v12 改成把修正量记在 view 身上，每次先减掉旧的再重算，不再累积。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV11-20261202
+// DKDuoAvoidanceV12-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV11-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV12-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -104,11 +111,15 @@ static void DKDuoForceVisible(UIView *view) {
 //  - 完全跑出屏幕时，移回屏幕内；
 //  - 右缘压进系统侧栏预留区时（仅宽屏），往左挪到预留区之外；
 //  - 其余情况不动，不和抖音原生布局、DYKiller 的上下移打架。
-// 用“在现有 transform 基础上叠加平移”的方式修正，不覆盖 transform，
+// 修正量用“叠加平移”的方式加到现有 transform 上，不覆盖 transform，
 // 这样 DYKiller 的上下移（垂直平移）能继续生效。
-// 折叠/展开切换时窗口尺寸会变：先清掉上一次尺寸留下的横向位移（只保留纵向），
-// 再按新尺寸重算，不然旧的横向位移会把按钮推到错误的位置。
-// DYKiller 只给栈加纵向平移，所以 transform 里的 tx 一定是之前留下的旧修正。
+// 但叠加有个坑：栈切到新视频、折叠展开时位置会变，上一次的修正量就过期了，
+// 如果不清掉就越叠越偏（诊断里栈的 transform ty 叠到了 5000 多，按钮被推出屏幕）。
+// 所以把上一次的修正量（dx, dy）记在 view 身上，每次先减掉旧的再重算，
+// 修正量永远从零开始算，不会累积。DYKiller 自己的上下移不受影响（只减我自己的）。
+static const char kDKDuoClampDxKey;
+static const char kDKDuoClampDyKey;
+
 static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     if (!view || !view.window) return;
     UIWindow *window = view.window;
@@ -116,8 +127,14 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     CGFloat winH = CGRectGetHeight(window.bounds);
     if (winW < 1 || winH < 1) return;
 
-    CGAffineTransform t = view.transform;
-    if (t.tx != 0) view.transform = CGAffineTransformMakeTranslation(0, t.ty);
+    // 先减掉上一次我加的修正量，还原到 DYKiller / 抖音的原始位置再重算。
+    NSNumber *oldDx = objc_getAssociatedObject(view, &kDKDuoClampDxKey);
+    NSNumber *oldDy = objc_getAssociatedObject(view, &kDKDuoClampDyKey);
+    CGFloat prevDx = oldDx ? oldDx.doubleValue : 0;
+    CGFloat prevDy = oldDy ? oldDy.doubleValue : 0;
+    if (prevDx != 0 || prevDy != 0) {
+        view.transform = CGAffineTransformTranslate(view.transform, -prevDx, -prevDy);
+    }
 
     CGRect winFrame = [view convertRect:view.bounds toView:nil];
     if (CGRectIsEmpty(winFrame) || CGRectIsNull(winFrame)) return;
@@ -137,8 +154,14 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     } else if (CGRectGetMinY(winFrame) >= winH) {
         dy = winH * 0.5 - CGRectGetMidY(winFrame);
     }
-    if (fabs(dx) < 2 && fabs(dy) < 2) return;
+    if (fabs(dx) < 2 && fabs(dy) < 2) {
+        objc_setAssociatedObject(view, &kDKDuoClampDxKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kDKDuoClampDyKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     view.transform = CGAffineTransformTranslate(view.transform, dx, dy);
+    objc_setAssociatedObject(view, &kDKDuoClampDxKey, @(dx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kDKDuoClampDyKey, @(dy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 #pragma mark - 抖音真按钮
