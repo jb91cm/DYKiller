@@ -63,11 +63,11 @@ static AWESettingItemModel *DKInteractionDisplayItem(NSString *key, NSString *ti
     });
 
     DKSettingsRegister(DKKeyInteractionOffset, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeAdjustSlider(DKKeyInteractionOffset, @"互动区域上移",
-                                                       @"上移：0 pt 为抖音原位。", ^(__unused NSInteger value) {
+        AWESettingItemModel *item = DKMakeAdjustSlider(DKKeyInteractionOffset, @"互动区域上下移",
+                                                       @"正值上移，负值下移；0 pt 为抖音原位。", ^(__unused NSInteger value) {
             DKInteractionAppearanceRefresh();
         });
-        return DKSettingsWithInfo(item, @"整体上移右侧头像、互动按钮和音乐，只增大音乐与进度条的间距；0 pt 为抖音原位。");
+        return DKSettingsWithInfo(item, @"整体上下移动右侧头像、互动按钮和音乐；0 pt 为抖音原位，正值上移、负值下移。");
     });
 
     DKSettingsRegister(DKKeyInteractionDisplay, ^AWESettingItemModel *{

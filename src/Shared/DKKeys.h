@@ -134,7 +134,7 @@ static NSString *const DKKeyAvatarDisplay         = @"DYKillerAvatarDisplay";
 static NSString *const DKKeyMusicDisplay          = @"DYKillerMusicDisplay";
 // 头像下方关注入口：0 显示 / 1 隐藏（仍可点击）/ 2 移除（与已关注作者时一致）。
 static NSString *const DKKeyFollowButtonDisplay   = @"DYKillerFollowButtonDisplayMode";
-// 互动区域上移：0–100 pt，默认 0（抖音原位）；头像、互动按钮、音乐整体上移。
+// 互动区域上下移：-100–100 pt，默认 0（抖音原位）；正值上移、负值下移；头像、互动按钮、音乐整体移动。
 static NSString *const DKKeyInteractionOffset     = @"DYKillerInteractionOffset";
 
 #pragma mark - 功能组：昵称文案

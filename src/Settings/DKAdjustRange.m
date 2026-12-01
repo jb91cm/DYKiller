@@ -38,7 +38,7 @@ static void DKAdjustLoad(NSArray<NSString *> **outKeys, NSDictionary<NSString *,
         DKAdjustAdd(list, map, DKKeyInteractionScale, DKAdjustKindScale, 50, 100, 100);
         DKAdjustAdd(list, map, DKKeyAvatarScale, DKAdjustKindScale, 50, 100, 100);
         DKAdjustAdd(list, map, DKKeyMusicScale, DKAdjustKindScale, 50, 100, 100);
-        DKAdjustAdd(list, map, DKKeyInteractionOffset, DKAdjustKindOffset, 0, 100, 0);
+        DKAdjustAdd(list, map, DKKeyInteractionOffset, DKAdjustKindOffset, -100, 100, 0);
         // 昵称文案
         DKAdjustAdd(list, map, DKKeyNicknameScale, DKAdjustKindScale, 25, 100, 100);
         DKAdjustAdd(list, map, DKKeyDescriptionScale, DKAdjustKindScale, 25, 100, 100);

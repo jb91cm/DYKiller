@@ -34,9 +34,12 @@ static CGFloat DKInteractionScale(NSString *key) {
     return DKAdjustValue(key) / 100.0;
 }
 
-// 设置的上移量；视频时长显示在进度条上方时至少为它要的让位高度。view 为右侧栈或进度条容器。
+// 设置的位移量：正值上移，负值下移；视频时长显示在进度条上方时，上移至少为
+// 它要的让位高度，下移不受此限制。view 为右侧栈或进度条容器。
 static CGFloat DKInteractionOffset(UIView *view) {
-    return MAX(DKAdjustValue(DKKeyInteractionOffset), DKProgressTimeLift(view));
+    NSInteger value = DKAdjustValue(DKKeyInteractionOffset);
+    if (value < 0) return value;
+    return MAX(value, DKProgressTimeLift(view));
 }
 
 static BOOL DKInteractionGeometryActive(UIView *view) {
@@ -293,7 +296,7 @@ NSString *DKInteractionAppearanceStatus(void) {
         (long)DKInteractionStoredInteger(DKKeyMusicAlpha, 100),
         (long)DKAdjustValue(DKKeyMusicScale),
         DKInteractionDisplayText(DKPrefDisplayMode(DKKeyMusicDisplay))];
-    [out appendFormat:@"上移=%ldpt\n", (long)DKAdjustValue(DKKeyInteractionOffset)];
+    [out appendFormat:@"上下移=%ldpt\n", (long)DKAdjustValue(DKKeyInteractionOffset)];
     [out appendFormat:@"可见交互栈=%lu\n", (unsigned long)gDKInteractionStacks.allObjects.count];
     for (AWEElementStackView *stack in gDKInteractionStacks.allObjects) {
         NSMutableArray<UIView *> *music = [NSMutableArray array];
