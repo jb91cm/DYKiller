@@ -14,13 +14,13 @@
 // 原生侧栏本身（只有一个没图标的标签那个）不动，用户说了那不是要修的。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV5-20261202
+// DKDuoAvoidanceV6-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV5-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV6-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -300,6 +300,40 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 // 强开 27.1 SDK 后，右侧互动列（头像、点赞/评论/转发、音乐）和左下标题
 // 整个看不见。原因一般是布局把它们排到了屏幕外或压进了侧栏区。
 // 这里在每一帧布局后：强制显示 + 把跑出屏幕的夹回可见区。
+//
+// 注意：只钩 VC 的 viewDidLayoutSubviews 不够——有的视频切过来时 VC 不重新
+// 布局，新的互动栈是后加上去的，VC 的钩子根本不跑，按钮就一直看不见
+// （切一下作者主页再回来会触发重建，所以又出现了）。所以同时钩栈自己的
+// layoutSubviews，每个栈每次布局都修一次，才跟得上每个视频。
+static void DKDuoFixStack(UIView *stack) {
+    if (!stack || !stack.window) return;
+    CGFloat reserve = gDKDuoSideBar ? kDKDuoSideBarReserve : 0;
+    DKDuoForceVisible(stack);
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    DKDuoCollectClass(stack, @"AWEFeedVideoButton", buttons);
+    for (UIView *b in buttons) DKDuoForceVisible(b);
+    NSMutableArray<UIView *> *avatars = [NSMutableArray array];
+    DKDuoCollectClass(stack, @"AWEPlayInteractionUserProfileContainerView", avatars);
+    for (UIView *a in avatars) DKDuoForceVisible(a);
+    NSMutableArray<UIView *> *musics = [NSMutableArray array];
+    DKDuoCollectClass(stack, @"AWEMusicCoverButton", musics);
+    for (UIView *m in musics) { DKDuoForceVisible(m); DKDuoForceVisible(m.superview); }
+    DKDuoClampIntoView(stack, reserve);
+}
+
+%hook AWEElementStackView
+- (void)layoutSubviews {
+    %orig;
+    if (DKDuoIsRightStack(self)) {
+        DKDuoFixStack(self);
+    } else if (DKDuoFindClass(self, @"AWEPlayInteractionDescriptionLabel")) {
+        // 左下标题/描述所在的栈：强制显示 + 夹回可见区。
+        DKDuoForceVisible(self);
+        DKDuoClampIntoView(self, 0);
+    }
+}
+%end
+
 %hook AWEPlayInteractionViewController
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -312,17 +346,7 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
     DKDuoCollectClass(root, @"AWEElementStackView", stacks);
     for (UIView *stack in stacks) {
         if (!DKDuoIsRightStack(stack)) continue;
-        DKDuoForceVisible(stack);
-        NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-        DKDuoCollectClass(stack, @"AWEFeedVideoButton", buttons);
-        for (UIView *b in buttons) DKDuoForceVisible(b);
-        NSMutableArray<UIView *> *avatars = [NSMutableArray array];
-        DKDuoCollectClass(stack, @"AWEPlayInteractionUserProfileContainerView", avatars);
-        for (UIView *a in avatars) DKDuoForceVisible(a);
-        NSMutableArray<UIView *> *musics = [NSMutableArray array];
-        DKDuoCollectClass(stack, @"AWEMusicCoverButton", musics);
-        for (UIView *m in musics) { DKDuoForceVisible(m); DKDuoForceVisible(m.superview); }
-        DKDuoClampIntoView(stack, reserve);
+        DKDuoFixStack(stack);
     }
 
     // 左下标题/描述：找到描述 label，沿祖先找到它的容器栈，强制显示 + 夹回可见区。
