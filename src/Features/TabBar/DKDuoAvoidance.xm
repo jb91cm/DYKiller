@@ -159,7 +159,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV28-20261203";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV29-20261203";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -358,6 +358,14 @@ static NSArray<UIView *> *DKDuoDouyinTabButtons(void) {
 // 注意：_UITabBarItemPlatterView 是 Swift 类，类名带 UIKit. 前缀，
 // 所以按后缀匹配，不能用 isEqualToString。
 static UIView *gDKDuoSideBar = nil;
+// v29：图标缓存。图标一旦取到就不再遍历界面去取（切标签时 8 个按钮
+// 每次布局都要取一次图，界面遍历占主线程；原版 DYKiller 不卡、
+// 我的版本卡，根子就在这里）。下标 0-3 对应 首页/朋友/消息/我。
+static UIImage *gDKDuoIconCache[4] = { nil, nil, nil, nil };
+// v29：同步节流。切标签时多个布局回调会连续触发同步，每次都扫几遍
+// 界面占主线程，视频恢复不过来。0.3 秒内只同步一次；玻璃栏的隐藏由
+// 轻量再藏（DKDuoRehideGlassBar）兜底，不依赖这里。
+static NSTimeInterval gDKDuoSyncLastTime = 0;
 // v23：轻量“再藏一次”用的缓存，由完整同步 DKDuoSyncGlassBar 维护，
 // 再藏函数自己不遍历整棵树。
 static UITabBar *gDKDuoGlassBar = nil;
@@ -510,15 +518,20 @@ static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index);
 // 诊断里仍会报加号的 frame/hidden，只读不写。
 
 // 托盘在就藏玻璃栏，托盘不在就恢复。只改真的变了的状态，避免反复赋值。
-// 调用点：AWENormalModeTabBar 的 layoutSubviews、播放页 VC 的
-// viewDidLayoutSubviews、托盘自己的 layoutSubviews 和 didMoveToWindow、
-// 玻璃栏自己的 didMoveToWindow，以及启动后 1 秒、3 秒各一次的补同步。
+// 调用点：AWENormalModeTabBar 的 layoutSubviews、托盘自己的 layoutSubviews
+// 和 didMoveToWindow、玻璃栏自己的 didMoveToWindow，以及启动后 1 秒、
+// 3 秒各一次的补同步。v29 起不再从播放页 VC 的 viewDidLayoutSubviews
+// 调（那会在切标签、刷视频时跑，全量同步占主线程就是卡顿的根子）。
 // v19 把 0.5 秒定时器去掉了（它每半秒扫三遍界面占主线程，
 // 切标签时撞上视频播放，v18 没声音、停第一帧就是它闹的；
 // 而且底栏也没藏掉，定时器没起到作用）。
 // 也绝不在 _UITabButton 的 layoutSubviews 里藏（v15 的教训：那会只藏
 // 不恢复，标签栏整个消失）。
 static void DKDuoSyncGlassBar(void) {
+    // v29：节流，0.3 秒内只跑一次（见上面 gDKDuoSyncLastTime）。
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - gDKDuoSyncLastTime < 0.3) return;
+    gDKDuoSyncLastTime = now;
     UIView *sideBarPlatter = DKDuoFindSideBarPlatterWithHidden(YES);
     UITabBar *glassBar = nil;
     for (UIWindow *w in UIApplication.sharedApplication.windows) {
@@ -603,6 +616,8 @@ static void DKDuoRehideGlassBar(UITabBar *glassBar) {
 // 有图标就放大居中显示，没图标就从抖音 AWEFakeTabBar 的 item 里拿
 // 对应标签的图补上；标题容器也把 alpha 抬回 1。
 static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
+    // v29：缓存命中直接返回，不再遍历界面。
+    if (index < 4 && gDKDuoIconCache[index]) return gDKDuoIconCache[index];
     // v28：改回用“原来的图标”——抖音真按钮上的 DKTabIconOverlay（DYKiller
     // 自己的图标）优先。v23 之后首选玻璃栏 items 的图（30x18），虽然诊断说
     // 有图、按钮里也设上了，但展开时侧栏屏幕上不显示（托盘按标签项的图/字
@@ -619,7 +634,11 @@ static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
             DKDuoCollectClass(ov, @"UIImageView", ivs);
             for (UIView *iv in ivs) {
                 UIImage *img = [(UIImageView *)iv image];
-                if (img) return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+                if (img) {
+                    UIImage *out = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+                    if (index < 4) gDKDuoIconCache[index] = out;
+                    return out;
+                }
             }
         }
     }
@@ -636,7 +655,11 @@ static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
         id item = glassBar.items[index];
         UIImage *image = [item valueForKey:@"image"];
         if (!image) image = [item valueForKey:@"selectedImage"];
-        if (image) return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (image) {
+            UIImage *out = [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+            if (index < 4) gDKDuoIconCache[index] = out;
+            return out;
+        }
     }
     // 兜底：AWEFakeTabBar 的 item.image（有的版本 item 可能没图）。
     UIWindow *window = UIApplication.sharedApplication.keyWindow;
@@ -649,7 +672,11 @@ static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
         if (items && index < (NSUInteger)items.count) {
             id item = items[index];
             UIImage *image = [item valueForKey:@"image"];
-            if (image) return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+            if (image) {
+                UIImage *out = [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+                if (index < 4) gDKDuoIconCache[index] = out;
+                return out;
+            }
         }
     }
     return nil;
@@ -657,9 +684,15 @@ static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
 
 static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index) {
     if (!button) return;
-    UIImage *icon = (index >= 0) ? DKDuoTabIconForIndex((NSUInteger)index) : nil;
     NSMutableArray<UIView *> *imageViews = [NSMutableArray array];
     DKDuoCollectClass(button, @"UIImageView", imageViews);
+    // v29：先看有没有没图的 imageView，没有就不取图（取图要遍历界面）。
+    // 图本身有缓存（见 DKDuoTabIconForIndex），取一次之后就不贵了。
+    BOOL needsIcon = NO;
+    for (UIView *iv in imageViews) {
+        if (![(UIImageView *)iv image]) { needsIcon = YES; break; }
+    }
+    UIImage *icon = (needsIcon && index >= 0) ? DKDuoTabIconForIndex((NSUInteger)index) : nil;
     for (UIView *iv in imageViews) {
         UIImageView *imageView = (UIImageView *)iv;
         if (icon && !imageView.image) imageView.image = icon;
@@ -779,8 +812,9 @@ static void DKDuoFixCurrentFeedStack(UIView *tableView) {
     %orig;
     UIView *root = self.view;
     if (!root || !root.window) return;
-    // 切标签、折叠展开时 VC 布局都会跑，顺手同步一次玻璃栏显隐。
-    DKDuoSyncGlassBar();
+    // v29：这里不再跑全量同步。播放页布局在切标签、刷视频时都会跑，
+    // 全量同步要扫几遍界面占主线程，原版 DYKiller 不卡、我的版本卡，
+    // 根子就是这个。玻璃栏显隐由底栏/托盘的布局回调 + 轻量再藏负责。
     CGFloat reserve = gDKDuoSideBar ? kDKDuoSideBarReserve : 0;
 
     // 右侧互动栈：找所有 AWEElementStackView，取是右侧栈的那个。
