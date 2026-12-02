@@ -95,8 +95,31 @@
 //     视频卡在第一帧，测的时候留意一下网络。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
+// v22（2026-12-02）：v21 的诊断 zip（折叠态，22:05 导出）证明 v21
+// 确实在跑（加号 transform 回到单位矩阵，不再跑飞），但也暴露了
+// 三个真问题：
+//  1. 互动栈 ty 叠到 1041~1216：v21 的 cell 可见判定放过了邻页——
+//     cell 框往外扩 8pt 之后仍和窗口相交，紧贴屏幕边缘的邻页 cell
+//     也算“可见”，切视频滑动时邻页栈就被拽到当前屏上。修法：改成
+//     “中心点”判定——只有祖先 cell 的窗口 frame 包含窗口中心点的栈
+//     才修；找不到 cell 时默认不修。
+//  2. 刚进抖音底栏还在，切一下标签才没：启动时托盘出现不一定走
+//     layoutSubviews（创建时 frame 已定），底栏/播放页的布局又可能
+//     跑在托盘出现之前，同步全错过了。修法：托盘和玻璃栏进窗口时
+//     （didMoveToWindow）各同步一次，再加启动后 1 秒、3 秒各一次的
+//     一次性补同步（不是重复定时器，v19 去掉的定时器不加回来）。
+//  3. 加号：用户说不要也行。折叠态托盘底下根本没地方放（托盘底 654
+//     + 8 + 31 = 693 > 屏高 678，加号半截在屏外），v21 的 center
+//     定位本身没跑飞，但挪来挪去没有意义。修法：托盘在就直接藏掉，
+//     托盘不在就恢复，不再移位置。
+//  4. 删掉 v21 的玻璃栏 layoutSubviews 同步点：它每次玻璃栏布局都跑
+//     一遍整棵树遍历 + 图标修复，主线程来回跑，播放时也可能撞上；
+//     卡第一帧的嫌疑之一，先砍掉。播放器在诊断里显示“播放中”
+//     （暂停图标透明），不是被暂停了；每个视频都卡第一帧、点暂停再
+//     继续就好——用户正在重装清数据对照测，v22 这边先把可疑的 churn 砍掉。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV21-20261202
+// DKDuoAvoidanceV22-20261202
 
 #import "DouyinHeaders.h"
 
@@ -111,7 +134,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV21-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV22-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -196,17 +219,23 @@ static void DKDuoForceVisible(UIView *view) {
 // 另外只修当前这一页的栈：切视频时上下预加载的邻页栈也在树里，
 // 它们的 cell 在屏幕外，之前也被一并拽到屏幕中央（ty 几千），
 // 切过去时按钮位置就是错的。cell 不可见的栈直接跳过不动。
-static BOOL DKDuoStackCellIsVisible(UIView *stack) {
+// v22：改成“中心点”判定——只有祖先 cell 的窗口 frame 包含窗口中心点
+// 的栈才修。v21 的判定（cell 框往外扩 8pt 后和窗口有交集就修）放过了
+// 紧贴屏幕边缘的邻页 cell，诊断里 ty=1041~1216 的栈就是这么来的。
+// 滑动过程中中心点只属于一个 cell，邻页一律跳过；
+// 找不到 cell 时默认不修（v21 的默认照旧处理正是邻页被拽的原因之一）。
+static BOOL DKDuoStackCellIsCurrent(UIView *stack) {
     UIView *v = stack.superview;
     while (v) {
         if ([v isKindOfClass:UITableViewCell.class] || [v isKindOfClass:UICollectionViewCell.class]) {
             if (!v.window) return NO;
             CGRect f = [v convertRect:v.bounds toView:nil];
-            return CGRectIntersectsRect(CGRectInset(f, -8, -8), v.window.bounds);
+            CGPoint center = CGPointMake(CGRectGetMidX(v.window.bounds), CGRectGetMidY(v.window.bounds));
+            return CGRectContainsPoint(f, center);
         }
         v = v.superview;
     }
-    return YES; // 找不到 cell（结构变了）时默认照旧处理，不静默失效
+    return NO; // 找不到 cell 时默认不修，不静默乱改
 }
 
 static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
@@ -215,7 +244,7 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     CGFloat winW = CGRectGetWidth(window.bounds);
     CGFloat winH = CGRectGetHeight(window.bounds);
     if (winW < 1 || winH < 1) return;
-    if (!DKDuoStackCellIsVisible(view)) return;
+    if (!DKDuoStackCellIsCurrent(view)) return;
 
     CGRect winFrame = [view convertRect:view.bounds toView:nil];
     if (CGRectIsEmpty(winFrame) || CGRectIsNull(winFrame)) return;
@@ -421,33 +450,21 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 // 就是栽在这：DKDuoAvoidance.xm:412 use of undeclared identifier）。
 static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index);
 
-// 发作品加号（DYKiller 的 gPlusKey）挪到托盘正下方，排成侧栏第五个钮。
-// platter=nil 就恢复原位。用 transform 不用改 frame（DYKiller 每次布局
-// 都会重写 frame，但它不管 transform），移动量记在 view 身上，先减旧的
-// 再算新的，不累积。只在值真的变了时才写。
-// v21：不用 transform，不记旧量，直接定 center。
-// v20 的“先减旧量再算原位”有个致命前提：transform 里的平移量必须等于
-// 记的旧量。但 DYKiller 自己的布局每次都会重设加号的 frame（CALayer 设
-// frame 会把 transform 的视觉效果吸收掉），记的旧量和实际位置一对不上，
-// 越算越偏，诊断里 transform 跑到了 (15393, 7294)，只剩 DYKiller 在兜底
-// 才没飞出屏幕。直接定 center 是幂等的：定到同一个值就是空操作，
-// 永远跑不飞；DYKiller 之后再重设 frame，下一次同步也会再定回来。
-static void DKDuoMovePlusKey(UIView *platter) {
+// 发作品加号（DYKiller 的 gPlusKey）：用户说不要也行（v22）。
+// 托盘在就藏起来，托盘不在（比如没进侧栏态）就恢复，不再移位置。
+// v21 的 center 定位本身没跑飞，但折叠态托盘底下根本没地方放
+// （托盘底 654 + 8 + 31 = 693 > 屏高 678，加号半截在屏外），
+// 挪来挪去没有意义，直接藏掉最干净。
+static void DKDuoSyncPlusKey(BOOL hide) {
     UIVisualEffectView *plusKey = DKGlassPlusKeyCurrent();
-    if (!plusKey || !plusKey.superview) return;
-    if (!platter || !platter.window || platter.hidden) return; // 不动它，DYKiller 自己的布局会放回原位
-    CGRect platterFrame = [platter convertRect:platter.bounds toView:plusKey.superview];
-    if (CGRectIsEmpty(platterFrame) || CGRectIsNull(platterFrame)) return;
-    CGPoint target = CGPointMake(CGRectGetMidX(platterFrame),
-        CGRectGetMaxY(platterFrame) + 8 + CGRectGetHeight(plusKey.bounds) / 2);
-    if (fabs(plusKey.center.x - target.x) > 1 || fabs(plusKey.center.y - target.y) > 1) {
-        plusKey.center = target;
-    }
+    if (!plusKey) return;
+    if (plusKey.hidden != hide) plusKey.hidden = hide;
 }
 
 // 托盘在就藏玻璃栏，托盘不在就恢复。只改真的变了的状态，避免反复赋值。
 // 调用点：AWENormalModeTabBar 的 layoutSubviews、播放页 VC 的
-// viewDidLayoutSubviews、托盘自己的 layoutSubviews。
+// viewDidLayoutSubviews、托盘自己的 layoutSubviews 和 didMoveToWindow、
+// 玻璃栏自己的 didMoveToWindow，以及启动后 1 秒、3 秒各一次的补同步。
 // v19 把 0.5 秒定时器去掉了（它每半秒扫三遍界面占主线程，
 // 切标签时撞上视频播放，v18 没声音、停第一帧就是它闹的；
 // 而且底栏也没藏掉，定时器没起到作用）。
@@ -482,12 +499,12 @@ static void DKDuoSyncGlassBar(void) {
                 if (idx >= 0) DKDuoFixSideBarButtonIcon(b, idx);
             }
         }
-        // 加号：托盘可见时挪到托盘正下方；评论区开着就恢复原位。
-        DKDuoMovePlusKey(commentOpen ? nil : sideBarPlatter);
+        // 加号：托盘在就藏掉（用户说不要也行），托盘不在就恢复。
+        DKDuoSyncPlusKey(YES);
     } else {
         gDKDuoSideBar = nil;
         if (glassBar && glassBar.hidden) glassBar.hidden = NO;
-        DKDuoMovePlusKey(nil);
+        DKDuoSyncPlusKey(NO);
     }
 }
 
@@ -677,6 +694,8 @@ static void DKDuoFixStack(UIView *stack) {
 
 // v18：托盘自己的布局——托盘出现/移动时就同步一次，
 // 不用等底栏或播放页布局（它们不一定跑）。
+// v22：再加 didMoveToWindow——托盘创建时 frame 已定，不一定走
+// layoutSubviews，进窗口那一刻才是启动时一定会跑的点。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这：
 // hook 被误插进了诊断函数体，编译器报 %hook does not make sense inside a block）。
 %hook _UITabBarItemPlatterView
@@ -684,15 +703,21 @@ static void DKDuoFixStack(UIView *stack) {
     %orig;
     DKDuoSyncGlassBar();
 }
+- (void)didMoveToWindow {
+    %orig;
+    DKDuoSyncGlassBar();
+}
 %end
 
-// v21：玻璃栏自己的 layoutSubviews 跑完后也同步一次。
-// DYKiller 在这里重设加号 frame、调胶囊位置，我的同步跟在它后面，
-// 加号的 center 才能留在托盘正下方，不会被它一局布局就顶回原位。
-// 只对玻璃栏本身生效（delegate 是 DKGlassTabBarProxy 的那个），
-// 抖音自己的 AWEFakeTabBar / AWENormalModeTabBar 不动。
+// v22：删掉 v21 的玻璃栏 layoutSubviews 同步点——它每次玻璃栏布局都跑
+// 一遍整棵树遍历 + 图标修复，主线程来回跑，播放时也可能撞上；
+// 卡第一帧的嫌疑之一，先砍掉。改成 didMoveToWindow：玻璃栏进窗口时
+// 同步一次（启动时托盘出现、玻璃栏进窗口就是这个时机），之后靠底栏
+// 布局/播放页布局/托盘布局跟进。只对玻璃栏本身生效（delegate 是
+// DKGlassTabBarProxy 的那个），抖音自己的 AWEFakeTabBar /
+// AWENormalModeTabBar 不动。
 %hook UITabBar
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
     id delegate = self.delegate;
     if (delegate && [NSStringFromClass(((NSObject *)delegate).class) isEqualToString:@"DKGlassTabBarProxy"]) {
@@ -810,5 +835,18 @@ NSString *DKDuoAvoidanceStatus(void) {
             NSStringFromCGAffineTransform(stack.transform)];
     }
     return out;
+}
+
+// v22：启动后一次性补两次同步（1 秒、3 秒各一次），只跑这两下，
+// 不是重复定时器（v19 去掉的定时器不加回来）。
+// 启动时托盘出现不一定走 layoutSubviews，底栏/播放页的布局又可能
+// 跑在托盘出现之前，同步全错过了，刚进抖音底栏才一直留着。
+%ctor {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DKDuoSyncGlassBar();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DKDuoSyncGlassBar();
+    });
 }
 
