@@ -159,7 +159,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV25fix-20261203";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV27-20261203";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -670,12 +670,15 @@ static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index) {
         if (!CGRectEqualToRect(imageView.frame, target)) imageView.frame = target;
         if (imageView.contentMode != UIViewContentModeScaleAspectFit) imageView.contentMode = UIViewContentModeScaleAspectFit;
     }
-    // 标题容器默认 alpha=0，点亮它（标题本身是空字串，不会多出文字）。
+    // 标题容器必须藏起来，只留图标。v26 之前这里把它点亮（alpha=1.0），
+    // 以为标题是空字串不会出字，结果侧栏显示的是“首页/朋友/消息/我”
+    // 几个字而不是图标——标题本身不是空的，点亮它就会出字。字太丑，
+    // 用户要图标，所以这里改成藏起来。
     NSMutableArray<UIView *> *wrappers = [NSMutableArray array];
     DKDuoCollectClassSuffix(button, @"TitleWrapperView", wrappers);
     for (UIView *w in wrappers) {
-        if (w.hidden) w.hidden = NO;
-        if (w.alpha != 1.0) w.alpha = 1.0;
+        if (!w.hidden) w.hidden = YES;
+        if (w.alpha != 0.0) w.alpha = 0.0;
     }
 }
 
@@ -737,6 +740,34 @@ static void DKDuoFixStack(UIView *stack) {
         DKDuoForceVisible(self);
         DKDuoClampIntoView(self, 0);
     }
+}
+%end
+
+// 刷视频时新的互动栈是后加上去的，VC 不重新布局、栈自己的
+// layoutSubviews 也可能不跑（复用的 cell 不重新排），按钮就一直看不见
+// （v26 诊断：折叠窗口里还有 x=871/x=589 的栈在屏外）。
+// 所以再钩 feed 表自己的 layoutSubviews：表滚动换 cell 时会布局，
+// 顺手把当前那页的右侧栈强制显示 + 夹回可见区。节流 0.3 秒，
+// 只修中心那格的右侧栈，不扫全表，避免滚动卡顿。
+static NSTimeInterval gDKDuoFeedFixLastTime = 0;
+static void DKDuoFixCurrentFeedStack(UIView *tableView) {
+    if (!tableView || !tableView.window) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - gDKDuoFeedFixLastTime < 0.3) return;
+    gDKDuoFeedFixLastTime = now;
+    NSMutableArray<UIView *> *stacks = [NSMutableArray array];
+    DKDuoCollectClass(tableView, @"AWEElementStackView", stacks);
+    for (UIView *stack in stacks) {
+        if (!DKDuoIsRightStack(stack)) continue;
+        if (!DKDuoStackCellIsCurrent(stack)) continue;
+        DKDuoFixStack(stack);
+    }
+}
+
+%hook AWEFeedTableView
+- (void)layoutSubviews {
+    %orig;
+    DKDuoFixCurrentFeedStack(self);
 }
 %end
 
@@ -819,7 +850,11 @@ static void DKDuoFixStack(UIView *stack) {
 
 // 供调试探针（DKTabBarProbe）调用：只读采集 Duo 侧栏适配的运行时状态，
 // 让用户在扳手里直接看到，不用盲猜。
-NSString *DKDuoAvoidanceStatus(void) {
+// 必须写 extern "C"：探针用 dlsym(RTLD_DEFAULT, "DKDuoAvoidanceStatus")
+// 查未修饰的名字；.xm 按 C++ 编译，不写 extern "C" 会生成修饰名
+// __Z20DKDuoAvoidanceStatusv，dlsym 查不到，探针就报“未安装”
+// （v26 就是这么误报的——代码明明在跑，诊断却显示无数据）。
+extern "C" NSString *DKDuoAvoidanceStatus(void) {
     NSMutableString *out = [NSMutableString string];
     NSArray<UIWindow *> *windows = UIApplication.sharedApplication.windows;
     [out appendFormat:@"窗口数=%lu\n", (unsigned long)windows.count];
