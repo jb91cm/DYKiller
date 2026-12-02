@@ -45,10 +45,13 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
 #import <math.h>
 
-// Duo 侧栏适配的诊断（定义在 DKDuoAvoidance.xm）。
-extern NSString *DKDuoAvoidanceStatus(void);
+// Duo 侧栏适配的诊断（定义在独立的 DKDuoSideBar 插件里，
+// 源码是 src/Features/TabBar/DKDuoAvoidance.xm）。
+// DYKiller 不直接链接它：运行时 dlsym 找，没装那个插件就跳过这节。
+typedef NSString *(*DKDuoAvoidanceStatusFn)(void);
 
 #pragma mark - 采集小工具
 
@@ -1196,7 +1199,12 @@ NSString *DKTabBarProbeReport(void) {
     [out appendString:DKAdjustRangeStatus()];
 
     [out appendString:@"\n----- Duo 侧栏适配 -----\n"];
-    [out appendString:DKDuoAvoidanceStatus()];
+    DKDuoAvoidanceStatusFn duoStatus = (DKDuoAvoidanceStatusFn)dlsym(RTLD_DEFAULT, "DKDuoAvoidanceStatus");
+    if (duoStatus) {
+        [out appendString:duoStatus()];
+    } else {
+        [out appendString:@"DKDuoSideBar 未安装，本节无数据。\n"];
+    }
 
     UITabBarController *controller = DKProbeTabBarController();
     if (!controller) {
