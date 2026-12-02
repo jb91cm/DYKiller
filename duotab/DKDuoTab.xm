@@ -46,7 +46,7 @@ static id gDKDuoTabProxy = nil;
 static UIView *gDKDuoSideBar = nil;
 static NSTimeInterval gDKDuoLastSync = 0;
 // 栈请重新布局的时间戳（每个栈最多 1 秒请一次），防布局循环。
-static const char kDKDuoStackRelayoutKey;
+static const char kDKDuoStackRelayoutKey = 0;
 
 #pragma mark - 工具
 
@@ -438,7 +438,7 @@ extern "C" NSString *DKDuoAvoidanceStatus(void) {
     %orig;
     // 只修图标，不转发点按——点按走桥的 delegate（DKDuoTabProxy），
     // 这里再转一次就会像 v13-v20 那样双切。图标幂等，有图就跳过。
-    UIView *platter = self;
+    UIView *platter = (UIView *)self;
     while (platter && ![NSStringFromClass(platter.class) hasSuffix:@"_UITabBarItemPlatterView"]) {
         platter = platter.superview;
     }
@@ -449,7 +449,7 @@ extern "C" NSString *DKDuoAvoidanceStatus(void) {
     }
     NSInteger pos = [buttons indexOfObject:self];
     if (pos == NSNotFound) return;
-    DKDuoFixSideBarButtonIcon(self, pos % 4);
+    DKDuoFixSideBarButtonIcon((UIView *)self, pos % 4);
 }
 %end
 
@@ -478,7 +478,7 @@ extern "C" NSString *DKDuoAvoidanceStatus(void) {
     // layoutSubviews——v18 在托盘每次布局都跑完整同步，
     // 切标签时托盘反复布局，完整同步在主线程上撞播放器恢复，
     // 就是卡第一帧的根子。
-    if (self.window) DKDuoSyncTabBar();
+    if (((UIView *)self).window) DKDuoSyncTabBar();
 }
 %end
 
