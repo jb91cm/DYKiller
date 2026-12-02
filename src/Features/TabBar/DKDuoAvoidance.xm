@@ -159,7 +159,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV27-20261203";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV28-20261203";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -603,9 +603,27 @@ static void DKDuoRehideGlassBar(UITabBar *glassBar) {
 // 有图标就放大居中显示，没图标就从抖音 AWEFakeTabBar 的 item 里拿
 // 对应标签的图补上；标题容器也把 alpha 抬回 1。
 static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
-    // v23 首选：玻璃栏自己的 items 里的图（诊断证明有图：首页/朋友/消息
-    // 30x18、我 15x18）。干净重装后 DKTabIconOverlay / AWEFakeTabBar
-    // 一直拿不到图（冷缓存），读玻璃栏自己的图不依赖缓存。
+    // v28：改回用“原来的图标”——抖音真按钮上的 DKTabIconOverlay（DYKiller
+    // 自己的图标）优先。v23 之后首选玻璃栏 items 的图（30x18），虽然诊断说
+    // 有图、按钮里也设上了，但展开时侧栏屏幕上不显示（托盘按标签项的图/字
+    // 画，不用按钮里的 imageView）。v21 折叠时用 DKTabIconOverlay 的图能
+    // 显示。图一律转成 AlwaysOriginal 再返回，避免模板图被托盘 tint 盖掉。
+    // 干净重装冷缓存时 DKTabIconOverlay 可能没图，再退到玻璃栏 items。
+    NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
+    if (index < (NSUInteger)buttons.count) {
+        UIView *btn = buttons[index];
+        NSMutableArray<UIView *> *overlays = [NSMutableArray array];
+        DKDuoCollectClass(btn, @"DKTabIconOverlay", overlays);
+        for (UIView *ov in overlays) {
+            NSMutableArray<UIView *> *ivs = [NSMutableArray array];
+            DKDuoCollectClass(ov, @"UIImageView", ivs);
+            for (UIView *iv in ivs) {
+                UIImage *img = [(UIImageView *)iv image];
+                if (img) return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+            }
+        }
+    }
+    // 其次：玻璃栏自己的 items 里的图（首页/朋友/消息 30x18、我 15x18）。
     UITabBar *glassBar = gDKDuoGlassBar;
     if (!glassBar) {
         for (UIWindow *w in UIApplication.sharedApplication.windows) {
@@ -618,22 +636,7 @@ static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
         id item = glassBar.items[index];
         UIImage *image = [item valueForKey:@"image"];
         if (!image) image = [item valueForKey:@"selectedImage"];
-        if (image) return image;
-    }
-    // 其次：抖音真按钮上的 DKTabIconOverlay（DYKiller 自己的图标，一定有图）。
-    NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
-    if (index < (NSUInteger)buttons.count) {
-        UIView *btn = buttons[index];
-        NSMutableArray<UIView *> *overlays = [NSMutableArray array];
-        DKDuoCollectClass(btn, @"DKTabIconOverlay", overlays);
-        for (UIView *ov in overlays) {
-            NSMutableArray<UIView *> *ivs = [NSMutableArray array];
-            DKDuoCollectClass(ov, @"UIImageView", ivs);
-            for (UIView *iv in ivs) {
-                UIImage *img = [(UIImageView *)iv image];
-                if (img) return img;
-            }
-        }
+        if (image) return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
     }
     // 兜底：AWEFakeTabBar 的 item.image（有的版本 item 可能没图）。
     UIWindow *window = UIApplication.sharedApplication.keyWindow;
@@ -646,7 +649,7 @@ static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
         if (items && index < (NSUInteger)items.count) {
             id item = items[index];
             UIImage *image = [item valueForKey:@"image"];
-            if (image) return image;
+            if (image) return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
         }
     }
     return nil;
