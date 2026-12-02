@@ -95,20 +95,26 @@
 //     视频卡在第一帧，测的时候留意一下网络。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
-// DKDuoSideBar —— Duo 侧栏适配，独立插件（不再放在 DYKiller 里面）。
-// 用户要求：我（嘉豪）加的这些功能单独做一个插件，DYKiller 保持原样。
-// 本文件是 DKDuoSideBar 这个 tweak 的唯一源码，Makefile 里用
-// DKDuoSideBar_FILES 单独编它，DYKiller_FILES 会把它排除在外。
-// 它只依赖 DYKiller 在运行时已经建好的玻璃栏（gBar / 托盘），不直接
-// 链接 DYKiller 的符号：加号只读诊断用 dlsym 找 DKGlassPlusKeyCurrent，
-// 找不到就当没有；诊断入口 DKDuoAvoidanceStatus 由 DYKiller 的探针
-// 用 dlsym 调用，没装本插件时探针跳过这节。
-// 装法：LCSign 里 DYKiller 和 DKDuoSideBar 两个 dylib 都勾上；
-// 只装 DYKiller 就是原版 DYKiller，没有本文件的任何改动。
-// v1 = v25 的内容原样搬过来，只改了归属和链接方式：
-//  - 再藏不依赖缓存（用 self + self.window），玻璃栏第一次布局就藏；
-//  - 栈复位时请父视图重新布局（每栈最多 1 秒一次），过期位置的栈
-//    重新排，不再留在屏外看不见。
+// v25（2026-12-02）：用户看了几张截图对比，说互动图标有时候看不到，
+// 刚进抖音底栏也还在。两处改动：
+//  1. 启动底栏：v24 的再藏要等完整同步先把托盘/玻璃栏写进缓存，
+//     玻璃栏第一次布局时缓存还是空的，再藏就是空操作，底栏就一直
+//     在，直到切一次标签触发完整同步才藏掉。修法：再藏不再依赖缓存——
+//     玻璃栏 layoutSubviews 钩子里的 self 就是玻璃栏本身，直接藏它；
+//     托盘先读缓存，缓存空就用 self.window 现找一次（只找托盘，
+//     不扫整棵树、不修图标），找到也写进缓存。
+//  2. 互动图标有时候看不到：几张截图对比——展开态竖视频按钮在右边
+//     是对的；折叠态横视频（上下黑边那种）按钮要么被拉到左边缘，
+//     要么干脆没有。根因是栈的自然位置是按展开态（951 宽）排的，
+//     折叠后（466 宽）量出来是错的；v24 的保护是修正量过大时直接
+//     复位，但复位后栈还留在展开态的位置（比如 x=871，在屏外），
+//     按钮就看不见了。修法：复位的同时请父视图重新布局一次
+//     （setNeedsLayout），让抖音按当前窗口尺寸重新排栈的位置；
+//     每个栈最多 1 秒请一次，避免自己引发布局循环。下一局布局
+//     量到新位置后，正常夹回。
+// 卡第一帧：侧栏点朋友不卡、点首页还卡——跟回首页恢复播放有关，
+// 不是每次切标签都发生；v24 那份是在设置里导的，抓不到卡住那一刻，
+// 还在等用户在抖音里、首页视频停在第一帧时直接导一份。
 //
 // v23（2026-12-02）：v22 的诊断 zip（22:49 导出，重开后侧栏切过标签）
 // 证明了两件事：
@@ -143,29 +149,25 @@
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
-#import <dlfcn.h>
 
-// DYKiller 的 + 按钮（gPlusKey），诊断只读。本插件是独立的，不直接
-// 链接 DYKiller 的符号（那样 DYKiller 先加载失败时本插件也加载不了），
-// 运行时 dlsym 找 DKGlassPlusKeyCurrent，找不到就返回 nil
-// （诊断里显示无加号），插件照常加载。
-static UIVisualEffectView *DKDuoPlusKeyCurrent(void) {
-    typedef UIVisualEffectView *(*DKGlassPlusKeyCurrentFn)(void);
-    static DKGlassPlusKeyCurrentFn fn = NULL;
-    static BOOL lookedUp = NO;
-    if (!lookedUp) {
-        lookedUp = YES;
-        fn = (DKGlassPlusKeyCurrentFn)dlsym(RTLD_DEFAULT, "DKGlassPlusKeyCurrent");
-    }
-    return fn ? fn() : nil;
-}
+// DYKiller 的 + 按钮（gPlusKey），在 DKGlassTabBar.xm 里，用这个函数拿。
+// 只做前置声明，不引整个头文件，避免牵连别的依赖。
+// 注意：DKGlassTabBar.h 里这个函数在 extern "C" 块里声明，定义是 C 链接；
+// 这里必须同样写 extern "C"，否则 .xm 按 C++ 编译会生成修饰过的符号名，
+// 链接时报 Undefined symbols（构建 #18 就是这么失败的）。
+extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoSideBarV1-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV25fix-20261203";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
+// v25：栈请重新布局的时间戳（每个栈最多 1 秒请一次），防布局循环。
+// 必须放在文件前面：夹回函数在 300 行左右就用它，放在 357 行会报
+// “未声明”（构建 #28 就是这么失败的）；const 也必须给初始值 = 0，
+// 否则报 const 默认初始化错误（构建 #29 同款问题）。
+static const char kDKDuoStackRelayoutKey = 0;
 
 #pragma mark - 工具
 
@@ -356,8 +358,6 @@ static NSArray<UIView *> *DKDuoDouyinTabButtons(void) {
 // 注意：_UITabBarItemPlatterView 是 Swift 类，类名带 UIKit. 前缀，
 // 所以按后缀匹配，不能用 isEqualToString。
 static UIView *gDKDuoSideBar = nil;
-// v25：栈请重新布局的时间戳（每个栈最多 1 秒请一次），防布局循环。
-static const char kDKDuoStackRelayoutKey;
 // v23：轻量“再藏一次”用的缓存，由完整同步 DKDuoSyncGlassBar 维护，
 // 再藏函数自己不遍历整棵树。
 static UITabBar *gDKDuoGlassBar = nil;
@@ -819,10 +819,7 @@ static void DKDuoFixStack(UIView *stack) {
 
 // 供调试探针（DKTabBarProbe）调用：只读采集 Duo 侧栏适配的运行时状态，
 // 让用户在扳手里直接看到，不用盲猜。
-// 诊断入口：DYKiller 的探针用 dlsym("DKDuoAvoidanceStatus") 调它，
-// 所以必须是 C 链接（.xm 按 C++ 编译，不写 extern "C" 会被修饰，
-// dlsym 找不到）。没装本插件时探针跳过这节。
-extern "C" NSString *DKDuoAvoidanceStatus(void) {
+NSString *DKDuoAvoidanceStatus(void) {
     NSMutableString *out = [NSMutableString string];
     NSArray<UIWindow *> *windows = UIApplication.sharedApplication.windows;
     [out appendFormat:@"窗口数=%lu\n", (unsigned long)windows.count];
@@ -875,7 +872,7 @@ extern "C" NSString *DKDuoAvoidanceStatus(void) {
     }
     [out appendFormat:@"评论区开着=%@\n", DKDuoIsCommentPanelOpen() ? @"YES" : @"NO"];
     {
-        UIVisualEffectView *plusKey = DKDuoPlusKeyCurrent();
+        UIVisualEffectView *plusKey = DKGlassPlusKeyCurrent();
         if (plusKey) {
             CGRect pf = plusKey.window ? [plusKey convertRect:plusKey.bounds toView:nil] : plusKey.frame;
             [out appendFormat:@"加号 frame=%@ hidden=%@ transform=[%.2f, %.2f, %.2f, %.2f, %.1f, %.1f]\n",

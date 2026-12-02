@@ -13,7 +13,6 @@ expected_assets=(
     "packages/DYKiller_${version}_arm64-rootless.deb"
     "packages/DYKiller_${version}_arm64e-roothide.deb"
     "packages/DYKiller.dylib"
-    "packages/DKDuoTab.dylib"
 )
 
 for asset in "${expected_assets[@]}"; do
@@ -26,8 +25,8 @@ done
 
 deb_count=$(find packages -maxdepth 1 -type f -name '*.deb' | wc -l | tr -d ' ')
 dylib_count=$(find packages -maxdepth 1 -type f -name '*.dylib' | wc -l | tr -d ' ')
-if [[ "${deb_count}" != "3" || "${dylib_count}" != "2" ]]; then
-    echo "Expected 3 deb files and 2 dylibs, found ${deb_count} deb and ${dylib_count} dylib." >&2
+if [[ "${deb_count}" != "3" || "${dylib_count}" != "1" ]]; then
+    echo "Expected 3 deb files and 1 dylib, found ${deb_count} deb and ${dylib_count} dylib." >&2
     find packages -maxdepth 1 -type f -print | sort >&2
     exit 1
 fi

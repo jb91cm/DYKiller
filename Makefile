@@ -29,22 +29,14 @@ endif
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DYKiller DKDuoTab
-# DYKiller 是原版插件（不含 Duo 侧栏适配）。
-# DKDuoAvoidance.xm 是旧的 DYKiller 依赖版侧栏适配，
-# 已被独立的 DKDuoTab 取代，不再编进任何 tweak，
-# 所以从 DYKiller 的文件列表里排除它（留着当参考，不删）。
-DYKiller_FILES = $(filter-out src/Features/TabBar/DKDuoAvoidance.xm,$(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort))
-# DKDuoTab：Duo 侧栏适配的独立插件，不依赖 DYKiller。
-# 源码在 duotab/（不在 src/ 下），不会混进 DYKiller；
-# 自己建桥（隐藏的 UITabBarController）让系统生成侧栏，
-# 自己藏抖音底栏、自己转发票按。单独的 dylib，
-# 只装它就能用，不用装 DYKiller。
-DKDuoTab_FILES = duotab/DKDuoTab.xm
-DKDuoTab_INCLUDE_DIRS = $(shell find src -type d | sort)
-DKDuoTab_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DKDuoTab_INCLUDE_DIRS))
-DKDuoTab_FRAMEWORKS = UIKit Foundation
-DKDuoTab_LOGOS_DEFAULT_GENERATOR = internal
+TWEAK_NAME = DYKiller
+# 合在一起的版本（用户 2026-12-03 ~00:33 说的：不要拆分，还是之前那个
+# 合在一起的吧）。DKDuoAvoidance.xm 是 Duo 侧栏适配，直接编进 DYKiller，
+# 一个 dylib。拆分版（DKDuoSideBar）和独立版（DKDuoTab）都不要了：
+# 拆分版构建 #28 编译失败（kDKDuoStackRelayoutKey 先用后声明），
+# 独立版装上闪退。它们的源码还留在仓库里（src/Features/TabBar/
+# DKDuoAvoidance.xm、duotab/DKDuoTab.xm），随时能转回来。
+DYKiller_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
 DYKiller_INCLUDE_DIRS = $(shell find src -type d | sort)
 DYKiller_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYKiller_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
 DYKiller_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
@@ -99,7 +91,5 @@ after-package::
 	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
 		DYLIB="$(THEOS_OBJ_DIR)/DYKiller.dylib"; \
 		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" packages/DYKiller.dylib; fi; \
-		PKDYLIB="$(THEOS_OBJ_DIR)/DKDuoTab.dylib"; \
-		if [ -f "$$PKDYLIB" ]; then cp -f "$$PKDYLIB" packages/DKDuoTab.dylib; fi; \
 	fi
 	@echo "==> 成品: packages/DYKiller_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"
