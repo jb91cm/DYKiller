@@ -599,6 +599,16 @@ static NSTimeInterval gDKForwardLastTime = 0;
         ((void (*)(id, SEL, id, id))objc_msgSend)(controller, selector, button,
                                                   DKGlassValue(button, @"singleTapGes"));
     }
+    // v30（按用户说的机制）：侧栏切过去了，但抖音内部还以为在首页
+    // （其他三个页面是后台），所以新页面的视频不播。点真按钮还不够，
+    // 还要把抖音控制器的 selectedIndex 也设成目标标签，让抖音内部真正
+    // 切过去。放在下一轮主队列跑，等按钮回调先完成；如果按钮回调已经
+    // 切好了，这里设成同一个值就是空操作，不会重复切。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (controller.selectedIndex != index) {
+            controller.selectedIndex = index;
+        }
+    });
 }
 
 @end

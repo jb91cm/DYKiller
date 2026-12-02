@@ -159,7 +159,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV29-20261203";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV30-20261203";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
