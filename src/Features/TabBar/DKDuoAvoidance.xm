@@ -40,15 +40,21 @@
 // 28x28 居中），标题容器 alpha 抬回 1；同时顺手把底栏藏掉（只靠
 // 底栏自己的 layoutSubviews 不够，展开/折叠切换时它可能不重新布局）。
 //
+// v15（2026-12-02）：v14 编译失败——_UITabButton 的 layoutSubviews 里
+// 调用 DKDuoFindGlassBar 时没传参数，但这个函数要求传入一个 UIView *
+//（要搜哪棵子树）。修法：侧栏按钮自己不在抖音底栏那棵树上，直接传
+// self.window 也不稳（托盘可能在别的窗口），改成遍历所有窗口找玻璃栏，
+// 和 DKDuoFindSideBarPlatter 同一个做法。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV14-20261202
+// DKDuoAvoidanceV15-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV14-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV15-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -443,7 +449,11 @@ static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index) {
         // 侧栏按钮每次布局都顺手把底栏藏掉：只靠底栏自己的
         // layoutSubviews 不够，展开/折叠切换时它可能不重新布局，
         // 底栏就会一直留着。
-        UIView *glassBar = DKDuoFindGlassBar();
+        UIView *glassBar = nil;
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            glassBar = DKDuoFindGlassBar(w);
+            if (glassBar) break;
+        }
         if (glassBar) glassBar.hidden = YES;
     }
 }
