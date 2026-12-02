@@ -60,25 +60,17 @@
 // 引发布局循环。图标来源改成先读抖音真按钮上的 DKTabIconOverlay
 //（DYKiller 自己的图标，一定有图），AWEFakeTabBar 的 item 作兜底。
 //
-// v18（2026-12-02）：v17 测下来三个问题：
-//  1. 底栏启动时还在、重进抖音又回来了——同步只在底栏布局和播放页布局时
-//     跑，托盘是切标签时才出现，那会儿底栏/播放页不一定重新布局，同步
-//     就没跑，玻璃栏一直亮着；切几下标签后同步跑了，底栏才没。修法：
-//     加一个 0.5 秒的定时器一直调 DKDuoSyncGlassBar，再钩托盘自己的
-//     layoutSubviews，不管托盘什么时候出现，半秒内就藏掉；重进也一样。
-//  2. 打开评论区侧栏不消失——评论面板盖住大半屏，侧栏还立在右边。
-//     修法：同步时查有没有大的 Comment 面板开着，有就把托盘 hidden=YES，
-//     关了再恢复。找托盘时要忽略 hidden（不然藏了就找不到了，玻璃栏
-//     会被误恢复），所以 DKDuoFindSideBarPlatter 加一个忽略 hidden 的版本。
-//  3. 发作品加号没变——之前修的是抖音自己的 + 按钮，但它被 DYKiller
-//     藏了（alpha=0），用户看到的是 DYKiller 自己的 gPlusKey（胶囊右边
-//     那个圆钮），一直浮在右下角。修法：托盘在时用 transform 把 gPlusKey
-//     挪到托盘正下方（排成侧栏第五个钮），没托盘/评论区开着就恢复原位。
-//     用 transform 不用改 frame（DYKiller 每次布局都会重写 frame，
-//     transform 它不管），移动量记在 view 身上，先减旧的再算新的，不累积。
+// v19（2026-12-02）：v18 测下来反而更差——切标签回首页后视频没声音、
+// 停在第一帧，v17 没有这个问题。v18 新加的东西里最大嫌疑就是 0.5 秒
+// 定时器：它每半秒扫三遍整个界面（找托盘、找玻璃栏、找评论面板），
+// 主线程被占满，切标签的时候正好撞上，视频播放器起不来。而且底栏
+// 也没藏掉，定时器没起到作用，白白占主线程。修法：把定时器整个去掉，
+// 只留托盘自己的 layoutSubviews 钩子触发同步（托盘出现/移动时才同步，
+// 不空跑）。评论区藏侧栏、加号挪到托盘下面这两项保留。
+// 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV18-20261202
+// DKDuoAvoidanceV19-20261202
 
 #import "DouyinHeaders.h"
 
@@ -96,7 +88,7 @@ static const char kDKDuoPlusDxKey = 0;
 static const char kDKDuoPlusDyKey = 0;
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV18-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV19-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -474,10 +466,10 @@ static void DKDuoMovePlusKey(UIView *platter) {
 
 // 托盘在就藏玻璃栏，托盘不在就恢复。只改真的变了的状态，避免反复赋值。
 // 调用点：AWENormalModeTabBar 的 layoutSubviews、播放页 VC 的
-// viewDidLayoutSubviews、托盘自己的 layoutSubviews，还有一个 0.5 秒的
-// 定时器（见文件末尾 %ctor）。只靠布局不够：托盘是切标签时才出现的，
-// 那会儿底栏/播放页不一定重新布局，同步就没跑，玻璃栏一直亮着，
-// 切几下才没——定时器保证托盘出现半秒内就藏掉，重进也一样。
+// viewDidLayoutSubviews、托盘自己的 layoutSubviews。
+// v19 把 0.5 秒定时器去掉了（它每半秒扫三遍界面占主线程，
+// 切标签时撞上视频播放，v18 没声音、停第一帧就是它闹的；
+// 而且底栏也没藏掉，定时器没起到作用）。
 // 也绝不在 _UITabButton 的 layoutSubviews 里藏（v15 的教训：那会只藏
 // 不恢复，标签栏整个消失）。
 static void DKDuoSyncGlassBar(void) {
@@ -829,16 +821,3 @@ NSString *DKDuoAvoidanceStatus(void) {
     return out;
 }
 
-// v18：0.5 秒定时器，一直调 DKDuoSyncGlassBar。只靠布局不够——
-// 托盘是切标签时才出现的，那会儿底栏/播放页不一定重新布局，
-// 同步就没跑，玻璃栏一直亮着。定时器保证托盘出现半秒内就藏掉，
-// 重进抖音也一样。同步函数本身只改真的变了的状态，空跑不花什么。
-%ctor {
-    %init;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
-            (void)timer;
-            DKDuoSyncGlassBar();
-        }];
-    });
-}
