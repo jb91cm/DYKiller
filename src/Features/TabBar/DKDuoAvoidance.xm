@@ -46,15 +46,29 @@
 // self.window 也不稳（托盘可能在别的窗口），改成遍历所有窗口找玻璃栏，
 // 和 DKDuoFindSideBarPlatter 同一个做法。
 //
+// v16（2026-12-02）：v15 出了回归——展开时在我和消息之间切几下，
+// 标签栏整个没了（加号还在），然后卡住。根因是 _UITabButton 的
+// layoutSubviews 里每次布局都把玻璃栏藏掉：切标签时系统会重建托盘，
+// 按钮布局时藏了玻璃栏，但托盘随后可能短暂消失，AWENormalModeTabBar
+// 的 layoutSubviews 又不一定重跑去恢复，玻璃栏就一直藏着，侧栏也没了，
+// 两边都没了就卡住。修法：把藏玻璃栏从 _UITabButton 的 layoutSubviews
+// 里删掉（只留图标修复），改成一个 DKDuoSyncGlassBar 同步函数，由
+// AWENormalModeTabBar 的 layoutSubviews 和播放页 VC 的
+// viewDidLayoutSubviews 一起调用——VC 布局在切标签、折叠展开时都会跑，
+// 托盘在就藏、托盘不在就恢复，不会只藏不恢复。图标修复加幂等保护
+// （只在值真的变了时才改），避免在 layoutSubviews 里反复改 frame
+// 引发布局循环。图标来源改成先读抖音真按钮上的 DKTabIconOverlay
+//（DYKiller 自己的图标，一定有图），AWEFakeTabBar 的 item 作兜底。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV15-20261202
+// DKDuoAvoidanceV16-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV15-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV16-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -350,24 +364,35 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 
 #pragma mark - 底栏：侧栏接管 + 发作品按钮
 
+// 托盘在就藏玻璃栏，托盘不在就恢复。只改真的变了的状态，避免反复赋值。
+// 由 AWENormalModeTabBar 的 layoutSubviews 和播放页 VC 的
+// viewDidLayoutSubviews 一起调用：切标签、折叠展开时 VC 布局都会跑，
+// 比只靠底栏自己布局可靠；也绝不在 _UITabButton 的 layoutSubviews 里
+// 藏（v15 的教训：那会只藏不恢复，标签栏整个消失）。
+static void DKDuoSyncGlassBar(void) {
+    UIView *sideBarPlatter = DKDuoFindSideBarPlatter();
+    UITabBar *glassBar = nil;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (!w || w.hidden || w.alpha < 0.01) continue;
+        glassBar = DKDuoFindGlassBar(w);
+        if (glassBar) break;
+    }
+    if (sideBarPlatter) {
+        gDKDuoSideBar = sideBarPlatter;
+        if (glassBar && !glassBar.hidden) glassBar.hidden = YES;
+    } else {
+        gDKDuoSideBar = nil;
+        if (glassBar && glassBar.hidden) glassBar.hidden = NO;
+    }
+}
+
 %hook AWENormalModeTabBar
 - (void)layoutSubviews {
     %orig;
     UIWindow *window = self.window;
     if (!window) return;
 
-    UITabBar *glassBar = DKDuoFindGlassBar(self);
-
-    UIView *sideBarPlatter = DKDuoFindSideBarPlatter();
-    if (sideBarPlatter) {
-        // 侧栏出现：把底部的玻璃栏藏掉（整个移过去，不留两份）。
-        gDKDuoSideBar = sideBarPlatter;
-        if (glassBar && !glassBar.hidden) glassBar.hidden = YES;
-    } else {
-        // 没有侧栏：恢复底部玻璃栏。
-        gDKDuoSideBar = nil;
-        if (glassBar && glassBar.hidden) glassBar.hidden = NO;
-    }
+    DKDuoSyncGlassBar();
 
     // 发作品按钮（+）：强开 SDK 后会被顶到屏幕顶部，移回底部。
     UIView *plus = DKDuoFindClass(self, @"AWENormalModeTabBarGeneralPlusButton");
@@ -389,6 +414,22 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 // 有图标就放大居中显示，没图标就从抖音 AWEFakeTabBar 的 item 里拿
 // 对应标签的图补上；标题容器也把 alpha 抬回 1。
 static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
+    // 首选：抖音真按钮上的 DKTabIconOverlay（DYKiller 自己的图标，一定有图）。
+    NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
+    if (index < (NSUInteger)buttons.count) {
+        UIView *btn = buttons[index];
+        NSMutableArray<UIView *> *overlays = [NSMutableArray array];
+        DKDuoCollectClass(btn, @"DKTabIconOverlay", overlays);
+        for (UIView *ov in overlays) {
+            NSMutableArray<UIView *> *ivs = [NSMutableArray array];
+            DKDuoCollectClass(ov, @"UIImageView", ivs);
+            for (UIView *iv in ivs) {
+                UIImage *img = [(UIImageView *)iv image];
+                if (img) return img;
+            }
+        }
+    }
+    // 兜底：AWEFakeTabBar 的 item.image（有的版本 item 可能没图）。
     UIWindow *window = UIApplication.sharedApplication.keyWindow;
     if (!window) return nil;
     NSMutableArray<UIView *> *bars = [NSMutableArray array];
@@ -413,17 +454,23 @@ static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index) {
     for (UIView *iv in imageViews) {
         UIImageView *imageView = (UIImageView *)iv;
         if (icon && !imageView.image) imageView.image = icon;
-        imageView.hidden = NO;
-        imageView.alpha = 1.0;
+        if (imageView.hidden) imageView.hidden = NO;
+        if (imageView.alpha != 1.0) imageView.alpha = 1.0;
         // 图标放大到看得见的尺寸，居中偏上（按钮 44x58）。
+        // 只在真的变了时才改 frame，避免在 layoutSubviews 里反复改
+        // frame 引发布局循环（v15 展开切标签卡住的另一个嫌疑）。
         CGFloat size = 28;
-        imageView.frame = CGRectMake((CGRectGetWidth(button.bounds) - size) / 2.0, 8, size, size);
-        imageView.contentMode = UIViewContentModeScaleAspectFit;
+        CGRect target = CGRectMake((CGRectGetWidth(button.bounds) - size) / 2.0, 8, size, size);
+        if (!CGRectEqualToRect(imageView.frame, target)) imageView.frame = target;
+        if (imageView.contentMode != UIViewContentModeScaleAspectFit) imageView.contentMode = UIViewContentModeScaleAspectFit;
     }
     // 标题容器默认 alpha=0，点亮它（标题本身是空字串，不会多出文字）。
     NSMutableArray<UIView *> *wrappers = [NSMutableArray array];
     DKDuoCollectClassSuffix(button, @"TitleWrapperView", wrappers);
-    for (UIView *w in wrappers) { w.hidden = NO; w.alpha = 1.0; }
+    for (UIView *w in wrappers) {
+        if (w.hidden) w.hidden = NO;
+        if (w.alpha != 1.0) w.alpha = 1.0;
+    }
 }
 
 // 侧栏按钮点按转发：_UITabButton 是 UIControl，点按会走
@@ -446,15 +493,9 @@ static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index) {
     if (platter) {
         NSInteger index = DKDuoSideBarButtonIndex((UIView *)self, platter);
         if (index >= 0) DKDuoFixSideBarButtonIcon((UIView *)self, index);
-        // 侧栏按钮每次布局都顺手把底栏藏掉：只靠底栏自己的
-        // layoutSubviews 不够，展开/折叠切换时它可能不重新布局，
-        // 底栏就会一直留着。
-        UIView *glassBar = nil;
-        for (UIWindow *w in UIApplication.sharedApplication.windows) {
-            glassBar = DKDuoFindGlassBar(w);
-            if (glassBar) break;
-        }
-        if (glassBar) glassBar.hidden = YES;
+        // 注意：这里只修图标，绝不藏玻璃栏。藏玻璃栏只走 DKDuoSyncGlassBar
+        //（底栏布局 + 播放页 VC 布局），v15 在这里藏栏导致切标签时
+        // 标签栏整个消失、卡住。
     }
 }
 %end
@@ -503,6 +544,8 @@ static void DKDuoFixStack(UIView *stack) {
     %orig;
     UIView *root = self.view;
     if (!root || !root.window) return;
+    // 切标签、折叠展开时 VC 布局都会跑，顺手同步一次玻璃栏显隐。
+    DKDuoSyncGlassBar();
     CGFloat reserve = gDKDuoSideBar ? kDKDuoSideBarReserve : 0;
 
     // 右侧互动栈：找所有 AWEElementStackView，取是右侧栈的那个。
@@ -577,8 +620,29 @@ NSString *DKDuoAvoidanceStatus(void) {
                 b.hidden ? @"YES" : @"NO"];
         }
     }
-    [out appendFormat:@"玻璃栏已隐藏=%@\n",
-        gDKDuoSideBar ? @"YES(侧栏在，底栏应藏)" : @"NO(无侧栏，底栏应显示)"];
+    {
+        UITabBar *glassBar = nil;
+        for (UIWindow *w in windows) {
+            glassBar = DKDuoFindGlassBar(w);
+            if (glassBar) break;
+        }
+        [out appendFormat:@"玻璃栏实际hidden=%@（托盘在=%@）\n",
+            glassBar ? (glassBar.hidden ? @"YES" : @"NO") : @"(没找到)",
+            gDKDuoSideBar ? @"YES" : @"NO"];
+    }
+    // 侧栏按钮的图标到底有没有图（区分“框对了但没图”和“压根没修”）。
+    if (platter) {
+        NSMutableArray<UIView *> *siv = [NSMutableArray array];
+        DKDuoCollectClass(platter, @"UIImageView", siv);
+        NSUInteger withImg = 0;
+        for (UIView *iv in siv) if ([(UIImageView *)iv image]) withImg++;
+        [out appendFormat:@"侧栏图标 imageView 数=%lu 有图=%lu\n",
+            (unsigned long)siv.count, (unsigned long)withImg];
+        for (NSUInteger i = 0; i < 4; i++) {
+            UIImage *ic = DKDuoTabIconForIndex(i);
+            [out appendFormat:@"  图标源 下标=%lu %@\n", (unsigned long)i, ic ? @"有图" : @"无图"];
+        }
+    }
 
     // 抖音真按钮。
     NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
