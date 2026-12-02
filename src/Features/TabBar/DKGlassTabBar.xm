@@ -556,6 +556,14 @@ static void DKGlassSyncPlusIcon(UIView *button) {
 
 @implementation DKGlassTabBarProxy
 
+// 防重复点：侧栏（系统托盘）点一下，标签栏 delegate 和控制器 delegate
+// 两条路都可能触发 forwardSelectionAtIndex，抖音按钮会被点两次，
+// 页面切两次，播放器恢复两次就卡第一帧（底栏点按只走标签栏那条路，
+// 所以不卡）。同一个标签 0.3 秒内只转一次，第二次直接跳过。
+// 0.3 秒够短，不影响正常连点（再点同个标签回顶部一般都隔得更久）。
+static NSUInteger gDKForwardLastIndex = NSNotFound;
+static NSTimeInterval gDKForwardLastTime = 0;
+
 // 拍摄不是页面，走抖音自己的拍摄回调，传它自己的按钮。
 - (void)plusKeyDidTap {
     UITabBarController *controller = DKGlassControllerForView(gPlusKey);
@@ -578,6 +586,11 @@ static void DKGlassSyncPlusIcon(UIView *button) {
 - (void)forwardSelectionAtIndex:(NSUInteger)index {
     UITabBarController *controller = gDouyinBar ? DKGlassControllerForView(gDouyinBar) : nil;
     if (!controller || index == NSNotFound || index >= gItemButtons.count) return;
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (index == gDKForwardLastIndex && now - gDKForwardLastTime < 0.3) return;
+    gDKForwardLastIndex = index;
+    gDKForwardLastTime = now;
 
     id button = gItemButtons[index];
     // 必须走抖音按钮点击回调并回传原手势，直接改 selectedIndex 不会切页。
