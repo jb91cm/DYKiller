@@ -60,17 +60,20 @@
 // 引发布局循环。图标来源改成先读抖音真按钮上的 DKTabIconOverlay
 //（DYKiller 自己的图标，一定有图），AWEFakeTabBar 的 item 作兜底。
 //
-// v19（2026-12-02）：v18 测下来反而更差——切标签回首页后视频没声音、
-// 停在第一帧，v17 没有这个问题。v18 新加的东西里最大嫌疑就是 0.5 秒
-// 定时器：它每半秒扫三遍整个界面（找托盘、找玻璃栏、找评论面板），
-// 主线程被占满，切标签的时候正好撞上，视频播放器起不来。而且底栏
-// 也没藏掉，定时器没起到作用，白白占主线程。修法：把定时器整个去掉，
-// 只留托盘自己的 layoutSubviews 钩子触发同步（托盘出现/移动时才同步，
-// 不空跑）。评论区藏侧栏、加号挪到托盘下面这两项保留。
+// v20（2026-12-02）：v18 的诊断 zip 证明了两件事：
+//  1. 底栏藏掉了、图标都有图了——同步本身是起作用的。
+//  2. 加号位置错了：它叠在“我”那个按钮上面了。DKDuoMovePlusKey 的
+//     算法有 bug——它用“加了旧移动量之后的位置”去算到目标的距离，
+//     却把这个距离套在“去掉旧移动量之后”的 transform 上，
+//     每次同步都把旧量丢掉，加号在原位和目标之间来回跳，
+//     诊断里抓到的 transform ty=67 就是跳了一半的样子。
+//     修法：先把旧量从当前位置里减掉，得到加号的原位，
+//     再算原位到目标的距离，这样每次算出来的都一样，不跳了。
+// v19 去掉定时器的改动保留。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV19-20261202
+// DKDuoAvoidanceV20-20261202
 
 #import "DouyinHeaders.h"
 
@@ -88,7 +91,7 @@ static const char kDKDuoPlusDxKey = 0;
 static const char kDKDuoPlusDyKey = 0;
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV19-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV20-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -452,8 +455,13 @@ static void DKDuoMovePlusKey(UIView *platter) {
     CGRect platterFrame = [platter convertRect:platter.bounds toView:nil];
     CGRect plusFrame = [plusKey convertRect:plusKey.bounds toView:nil];
     if (CGRectIsEmpty(platterFrame) || CGRectIsEmpty(plusFrame)) return;
-    CGFloat ndx = CGRectGetMidX(platterFrame) - CGRectGetMidX(plusFrame);
-    CGFloat ndy = (CGRectGetMaxY(platterFrame) + 8 + CGRectGetHeight(plusFrame) / 2) - CGRectGetMidY(plusFrame);
+    // plusFrame 是加了旧移动量之后的位置，先把旧量减掉得到原位，
+    // 再算原位到目标的距离。之前是直接拿加了旧量的位置去算，
+    // 却套在去掉旧量的 transform 上，每次都把旧量丢掉，加号来回跳。
+    CGFloat origCX = CGRectGetMidX(plusFrame) - dx;
+    CGFloat origCY = CGRectGetMidY(plusFrame) - dy;
+    CGFloat ndx = CGRectGetMidX(platterFrame) - origCX;
+    CGFloat ndy = (CGRectGetMaxY(platterFrame) + 8 + CGRectGetHeight(plusFrame) / 2) - origCY;
     if (fabs(ndx) > 1 || fabs(ndy) > 1) {
         plusKey.transform = CGAffineTransformTranslate(t, ndx, ndy);
         objc_setAssociatedObject(plusKey, &kDKDuoPlusDxKey, @(ndx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
