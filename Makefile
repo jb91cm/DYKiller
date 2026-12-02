@@ -29,14 +29,20 @@ endif
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DYKiller DKPlusKey
-DYKiller_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
-# DKPlusKey：藏加号的独立插件。源码在 pluskey/（不在 src/ 下），
-# 不会混进 DYKiller；单独的 dylib，装/卸和 DYKiller 互不影响。
-DKPlusKey_FILES = pluskey/DKPlusKey.xm
-DKPlusKey_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache
-DKPlusKey_FRAMEWORKS = UIKit Foundation
-DKPlusKey_LOGOS_DEFAULT_GENERATOR = internal
+TWEAK_NAME = DYKiller DKDuoSideBar
+# DYKiller 是原版插件（不含 Duo 侧栏适配）。
+# DKDuoAvoidance.xm 是 Duo 侧栏适配，单独编成 DKDuoSideBar，
+# 所以从 DYKiller 的文件列表里排除它。
+DYKiller_FILES = $(filter-out src/Features/TabBar/DKDuoAvoidance.xm,$(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort))
+# DKDuoSideBar：Duo 侧栏适配的独立插件。源码就是
+# src/Features/TabBar/DKDuoAvoidance.xm（文件名没改，只换了归属），
+# 单独的 dylib；DYKiller 原版 + 这个插件一起装才有侧栏适配，
+# 只装 DYKiller 就是原版，没有任何改动。
+DKDuoSideBar_FILES = src/Features/TabBar/DKDuoAvoidance.xm
+DKDuoSideBar_INCLUDE_DIRS = $(shell find src -type d | sort)
+DKDuoSideBar_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DKDuoSideBar_INCLUDE_DIRS))
+DKDuoSideBar_FRAMEWORKS = UIKit Foundation
+DKDuoSideBar_LOGOS_DEFAULT_GENERATOR = internal
 DYKiller_INCLUDE_DIRS = $(shell find src -type d | sort)
 DYKiller_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYKiller_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
 DYKiller_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
@@ -91,7 +97,7 @@ after-package::
 	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
 		DYLIB="$(THEOS_OBJ_DIR)/DYKiller.dylib"; \
 		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" packages/DYKiller.dylib; fi; \
-		PKDYLIB="$(THEOS_OBJ_DIR)/DKPlusKey.dylib"; \
-		if [ -f "$$PKDYLIB" ]; then cp -f "$$PKDYLIB" packages/DKPlusKey.dylib; fi; \
+		PKDYLIB="$(THEOS_OBJ_DIR)/DKDuoSideBar.dylib"; \
+		if [ -f "$$PKDYLIB" ]; then cp -f "$$PKDYLIB" packages/DKDuoSideBar.dylib; fi; \
 	fi
 	@echo "==> 成品: packages/DYKiller_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"

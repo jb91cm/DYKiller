@@ -13,7 +13,7 @@ expected_assets=(
     "packages/DYKiller_${version}_arm64-rootless.deb"
     "packages/DYKiller_${version}_arm64e-roothide.deb"
     "packages/DYKiller.dylib"
-    "packages/DKPlusKey.dylib"
+    "packages/DKDuoSideBar.dylib"
 )
 
 for asset in "${expected_assets[@]}"; do
