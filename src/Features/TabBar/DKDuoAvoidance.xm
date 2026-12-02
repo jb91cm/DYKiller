@@ -386,6 +386,11 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 
 #pragma mark - 底栏：侧栏接管 + 发作品按钮
 
+// 前置声明：图标修复函数定义在后面（第 480 行附近），但同步函数
+// DKDuoSyncGlassBar 在前面就要调用它，没有声明会编不过（v17 构建 #15
+// 就是栽在这：DKDuoAvoidance.xm:412 use of undeclared identifier）。
+static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index);
+
 // 托盘在就藏玻璃栏，托盘不在就恢复。只改真的变了的状态，避免反复赋值。
 // 由 AWENormalModeTabBar 的 layoutSubviews 和播放页 VC 的
 // viewDidLayoutSubviews 一起调用：切标签、折叠展开时 VC 布局都会跑，
