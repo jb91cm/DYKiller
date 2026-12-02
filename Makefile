@@ -91,5 +91,7 @@ after-package::
 	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
 		DYLIB="$(THEOS_OBJ_DIR)/DYKiller.dylib"; \
 		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" packages/DYKiller.dylib; fi; \
+		PKDYLIB="$(THEOS_OBJ_DIR)/DKPlusKey.dylib"; \
+		if [ -f "$$PKDYLIB" ]; then cp -f "$$PKDYLIB" packages/DKPlusKey.dylib; fi; \
 	fi
 	@echo "==> 成品: packages/DYKiller_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"
