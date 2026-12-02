@@ -704,6 +704,17 @@ static void DKDuoFixStack(UIView *stack) {
 }
 %end
 
+// v18：托盘自己的布局——托盘出现/移动时就同步一次，
+// 不用等底栏或播放页布局（它们不一定跑）。
+// 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这：
+// hook 被误插进了诊断函数体，编译器报 %hook does not make sense inside a block）。
+%hook _UITabBarItemPlatterView
+- (void)layoutSubviews {
+    %orig;
+    DKDuoSyncGlassBar();
+}
+%end
+
 #pragma mark - 诊断报告
 
 // 供调试探针（DKTabBarProbe）调用：只读采集 Duo 侧栏适配的运行时状态，
@@ -796,15 +807,6 @@ NSString *DKDuoAvoidanceStatus(void) {
             DKDuoValue(b, @"validIndex") ?: @"(nil)", NSStringFromCGRect(f),
             b.hidden ? @"YES" : @"NO"];
     }
-
-    // v18：托盘自己的布局——托盘出现/移动时就同步一次，
-// 不用等底栏或播放页布局（它们不一定跑）。
-%hook _UITabBarItemPlatterView
-- (void)layoutSubviews {
-    %orig;
-    DKDuoSyncGlassBar();
-}
-%end
 
 // 当前播放页的互动栈状态。
     UIWindow *keyWindow = UIApplication.sharedApplication.keyWindow;
