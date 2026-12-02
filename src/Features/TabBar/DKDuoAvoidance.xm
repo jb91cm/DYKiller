@@ -159,7 +159,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV30-20261203";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV31-20261203";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -294,7 +294,10 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     } else if (CGRectGetMinY(winFrame) >= winH) {
         dy = winH * 0.5 - CGRectGetMidY(winFrame);
     }
-    if (fabs(dx) < 2 && fabs(dy) < 2) return;
+    // v31（办法 4 收紧夹回）：8pt 以内的微小偏移不修，避免布局动画
+    // 过程中反复加 transform 造成抖动；只有真正跑出屏幕或压进侧栏
+    // 才动，之前 2pt 的死区太小，切视频时容易来回修。
+    if (fabs(dx) < 8 && fabs(dy) < 8) return;
     // v23：修正量过大说明量到的是过期位置（比如按展开态排的栈，
     // 折叠后还在用旧 frame），硬拉只会把按钮拽到对面去（诊断里右栈
     // 被拉到左边缘 x=12 就是这么来的）。直接把 transform 复位，
@@ -304,6 +307,10 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     // 按钮就看不见了。所以复位的同时请父视图重新布局一次，让抖音
     // 按当前窗口尺寸重新排栈的位置；每个栈最多 1 秒请一次，
     // 避免自己引发布局循环。
+    // v31（办法 1 强制重排，更彻底）：只请 setNeedsLayout 不够，
+    // 抖音下次布局不一定马上跑，栈还留在旧位置，按钮就看不见。
+    // 复位后下一轮主队列直接调 superview 的 layoutIfNeeded，逼抖音
+    // 立刻按当前窗口尺寸重排一次；每个栈最多 1 秒逼一次，防循环。
     if (fabs(dx) > 150 || fabs(dy) > 300) {
         view.transform = CGAffineTransformIdentity;
         NSDate *last = objc_getAssociatedObject(view, &kDKDuoStackRelayoutKey);
@@ -311,6 +318,10 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
             objc_setAssociatedObject(view, &kDKDuoStackRelayoutKey, [NSDate date], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [view.superview setNeedsLayout];
             [view setNeedsLayout];
+            UIView *parent = view.superview;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (parent && parent.window) [parent layoutIfNeeded];
+            });
         }
         return;
     }
@@ -785,17 +796,24 @@ static void DKDuoFixStack(UIView *stack) {
 // 所以再钩 feed 表自己的 layoutSubviews：表滚动换 cell 时会布局，
 // 顺手把当前那页的右侧栈强制显示 + 夹回可见区。节流 0.3 秒，
 // 只修中心那格的右侧栈，不扫全表，避免滚动卡顿。
+// v31（办法 3 只在露出来时修）：表每次布局都修栈，会在切标签、
+// 刷视频时反复跑，撞上播放器启动。改成只在中心那格的栈换了
+// （新视频露出来）或者同一格超过 1 秒没修时才修，同一格反复布局
+// 不再重复修，少打扰播放器。
+static const char kDKDuoLastFixedStackKey = 0;
 static NSTimeInterval gDKDuoFeedFixLastTime = 0;
 static void DKDuoFixCurrentFeedStack(UIView *tableView) {
     if (!tableView || !tableView.window) return;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (now - gDKDuoFeedFixLastTime < 0.3) return;
-    gDKDuoFeedFixLastTime = now;
     NSMutableArray<UIView *> *stacks = [NSMutableArray array];
     DKDuoCollectClass(tableView, @"AWEElementStackView", stacks);
     for (UIView *stack in stacks) {
         if (!DKDuoIsRightStack(stack)) continue;
         if (!DKDuoStackCellIsCurrent(stack)) continue;
+        UIView *lastStack = objc_getAssociatedObject(tableView, &kDKDuoLastFixedStackKey);
+        if (lastStack == stack && now - gDKDuoFeedFixLastTime < 1.0) continue;
+        objc_setAssociatedObject(tableView, &kDKDuoLastFixedStackKey, stack, OBJC_ASSOCIATION_ASSIGN);
+        gDKDuoFeedFixLastTime = now;
         DKDuoFixStack(stack);
     }
 }

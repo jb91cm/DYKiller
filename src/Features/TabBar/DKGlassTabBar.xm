@@ -593,18 +593,20 @@ static NSTimeInterval gDKForwardLastTime = 0;
     gDKForwardLastTime = now;
 
     id button = gItemButtons[index];
+    // v31：把真按钮点击推迟到下一轮主队列再跑。侧栏点按时，系统
+    // UITabBarController 会先切一次假 VC（gBarHost 的 dummy VC），
+    // 切完才调 didSelectViewController 再走到这里；如果立刻点抖音
+    // 真按钮，两次切换撞在一起，播放器状态竞态，视频停第一帧。
+    // 推迟一轮，让假 VC 切换先完成，再点真按钮切抖音的页。
+    // v30 的 selectedIndex 同步也放进同一轮，点完按钮后顺手把抖音
+    // 内部状态也设成目标标签（按钮回调已切好时就是空操作）。
     // 必须走抖音按钮点击回调并回传原手势，直接改 selectedIndex 不会切页。
-    SEL selector = NSSelectorFromString(kDKTabClickSelector);
-    if ([controller respondsToSelector:selector]) {
-        ((void (*)(id, SEL, id, id))objc_msgSend)(controller, selector, button,
-                                                  DKGlassValue(button, @"singleTapGes"));
-    }
-    // v30（按用户说的机制）：侧栏切过去了，但抖音内部还以为在首页
-    // （其他三个页面是后台），所以新页面的视频不播。点真按钮还不够，
-    // 还要把抖音控制器的 selectedIndex 也设成目标标签，让抖音内部真正
-    // 切过去。放在下一轮主队列跑，等按钮回调先完成；如果按钮回调已经
-    // 切好了，这里设成同一个值就是空操作，不会重复切。
     dispatch_async(dispatch_get_main_queue(), ^{
+        SEL selector = NSSelectorFromString(kDKTabClickSelector);
+        if ([controller respondsToSelector:selector]) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(controller, selector, button,
+                                                      DKGlassValue(button, @"singleTapGes"));
+        }
         if (controller.selectedIndex != index) {
             controller.selectedIndex = index;
         }
