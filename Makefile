@@ -29,8 +29,14 @@ endif
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DYKiller
+TWEAK_NAME = DYKiller DKPlusKey
 DYKiller_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
+# DKPlusKey：藏加号的独立插件。源码在 pluskey/（不在 src/ 下），
+# 不会混进 DYKiller；单独的 dylib，装/卸和 DYKiller 互不影响。
+DKPlusKey_FILES = pluskey/DKPlusKey.xm
+DKPlusKey_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache
+DKPlusKey_FRAMEWORKS = UIKit Foundation
+DKPlusKey_LOGOS_DEFAULT_GENERATOR = internal
 DYKiller_INCLUDE_DIRS = $(shell find src -type d | sort)
 DYKiller_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYKiller_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
 DYKiller_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
