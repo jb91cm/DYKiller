@@ -60,27 +60,40 @@
 // 引发布局循环。图标来源改成先读抖音真按钮上的 DKTabIconOverlay
 //（DYKiller 自己的图标，一定有图），AWEFakeTabBar 的 item 作兜底。
 //
-// v17（2026-12-02）：v16 还是老样子，根因找到两个：
-//  1. 底栏从来没藏掉过——DKDuoFindGlassBar 用“横着的（w>h）”认玻璃栏，
-//     但 gBar 这个 UITabBar 视图本身是全高的（诊断里 392x678），可见的
-//     玻璃胶囊只是它里面的托盘，于是 w<h 把它筛掉了，函数一直返回 nil，
-//     藏栏代码根本没找到栏。修法：改按 delegate 是不是 DKGlassTabBarProxy
-//     认 gBar（DYKiller 自己的代理，唯一），找不到再退回最宽横栏。
-//  2. 侧栏图标要点一下才出来——图标修复只在 _UITabButton 的 layoutSubviews
-//     里跑，启动时按钮布局那会儿可能还没跑到，或者图标源还没准备好，
-//     点一下触发重布局才修上。修法：DKDuoSyncGlassBar 每次同步时也顺手
-//     把托盘里所有按钮的图标修一遍（底栏布局 + 播放页布局都会跑），
-//     不只靠按钮自己的布局。
+// v18（2026-12-02）：v17 测下来三个问题：
+//  1. 底栏启动时还在、重进抖音又回来了——同步只在底栏布局和播放页布局时
+//     跑，托盘是切标签时才出现，那会儿底栏/播放页不一定重新布局，同步
+//     就没跑，玻璃栏一直亮着；切几下标签后同步跑了，底栏才没。修法：
+//     加一个 0.5 秒的定时器一直调 DKDuoSyncGlassBar，再钩托盘自己的
+//     layoutSubviews，不管托盘什么时候出现，半秒内就藏掉；重进也一样。
+//  2. 打开评论区侧栏不消失——评论面板盖住大半屏，侧栏还立在右边。
+//     修法：同步时查有没有大的 Comment 面板开着，有就把托盘 hidden=YES，
+//     关了再恢复。找托盘时要忽略 hidden（不然藏了就找不到了，玻璃栏
+//     会被误恢复），所以 DKDuoFindSideBarPlatter 加一个忽略 hidden 的版本。
+//  3. 发作品加号没变——之前修的是抖音自己的 + 按钮，但它被 DYKiller
+//     藏了（alpha=0），用户看到的是 DYKiller 自己的 gPlusKey（胶囊右边
+//     那个圆钮），一直浮在右下角。修法：托盘在时用 transform 把 gPlusKey
+//     挪到托盘正下方（排成侧栏第五个钮），没托盘/评论区开着就恢复原位。
+//     用 transform 不用改 frame（DYKiller 每次布局都会重写 frame，
+//     transform 它不管），移动量记在 view 身上，先减旧的再算新的，不累积。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV17-20261202
+// DKDuoAvoidanceV18-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
+
+// DYKiller 的 + 按钮（gPlusKey），在 DKGlassTabBar.xm 里，用这个函数拿。
+// 只做前置声明，不引整个头文件，避免牵连别的依赖。
+extern UIVisualEffectView *DKGlassPlusKeyCurrent(void);
+
+// 加号上次的移动量（DKDuoMovePlusKey 用，先减旧的再算新的，不累积）。
+static const char kDKDuoPlusDxKey = 0;
+static const char kDKDuoPlusDyKey = 0;
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV17-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV18-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -289,6 +302,13 @@ static void DKDuoCollectClassSuffix(UIView *view, NSString *suffix, NSMutableArr
     for (UIView *sub in view.subviews) DKDuoCollectClassSuffix(sub, suffix, out);
 }
 
+// 在 view 的子树里收集所有类名包含 substr 的视图（比如 Comment 面板）。
+static void DKDuoCollectClassContains(UIView *view, NSString *substr, NSMutableArray<UIView *> *out) {
+    if (!view) return;
+    if ([NSStringFromClass(view.class) rangeOfString:substr].location != NSNotFound) [out addObject:view];
+    for (UIView *sub in view.subviews) DKDuoCollectClassContains(sub, substr, out);
+}
+
 // 从 view 往上找第一个类名以 suffix 结尾的祖先视图（含自己）。
 static UIView *DKDuoFindAncestorSuffix(UIView *view, NSString *suffix) {
     for (UIView *v = view; v; v = v.superview) {
@@ -306,7 +326,9 @@ static void DKDuoCollectTabBars(UIView *view, NSMutableArray<UITabBar *> *out) {
 
 // 在所有窗口里找系统侧栏托盘：竖着的（高 > 宽×1.5）、靠右边的
 // _UITabBarItemPlatterView。诊断里它在 {{879, 433}, {48, 212}}。
-static UIView *DKDuoFindSideBarPlatter(void) {
+// ignoreHidden=YES 时连藏起来的也找——评论区开着时托盘是我藏的，
+// 同步还得找得到它，不然会以为托盘没了，把玻璃栏误恢复。
+static UIView *DKDuoFindSideBarPlatterWithHidden(BOOL ignoreHidden) {
     for (UIWindow *window in UIApplication.sharedApplication.windows) {
         if (!window || window.hidden || window.alpha < 0.01) continue;
         CGFloat winW = CGRectGetWidth(window.bounds);
@@ -314,7 +336,7 @@ static UIView *DKDuoFindSideBarPlatter(void) {
         NSMutableArray<UIView *> *platters = [NSMutableArray array];
         DKDuoCollectClassSuffix(window, @"_UITabBarItemPlatterView", platters);
         for (UIView *candidate in platters) {
-            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            if (!ignoreHidden && (candidate.hidden || candidate.alpha < 0.01)) continue;
             CGRect f = [candidate convertRect:candidate.bounds toView:nil];
             CGFloat w = CGRectGetWidth(f), h = CGRectGetHeight(f);
             if (w < 1 || h < w * 1.5) continue;          // 必须是竖着的
@@ -323,6 +345,28 @@ static UIView *DKDuoFindSideBarPlatter(void) {
         }
     }
     return nil;
+}
+
+static UIView *DKDuoFindSideBarPlatter(void) {
+    return DKDuoFindSideBarPlatterWithHidden(NO);
+}
+
+// 评论面板是不是开着：找一个可见的、类名带 Comment、高度超过屏高 1/3 的视图。
+// 评论面板是半屏大面板，小的评论按钮（高度不够）不会误判。
+static BOOL DKDuoIsCommentPanelOpen(void) {
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        if (!window || window.hidden || window.alpha < 0.01) continue;
+        CGFloat winH = CGRectGetHeight(window.bounds);
+        if (winH < 1) continue;
+        NSMutableArray<UIView *> *found = [NSMutableArray array];
+        DKDuoCollectClassContains(window, @"Comment", found);
+        for (UIView *v in found) {
+            if (v.hidden || v.alpha < 0.01) continue;
+            CGRect f = [v convertRect:v.bounds toView:nil];
+            if (CGRectGetHeight(f) > winH * 0.33) return YES;
+        }
+    }
+    return NO;
 }
 
 // 判断一个按钮是不是在侧栏托盘里（竖托盘、靠右）。底栏玻璃条的托盘是横的，不算。
@@ -391,34 +435,83 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 // 就是栽在这：DKDuoAvoidance.xm:412 use of undeclared identifier）。
 static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index);
 
+// 发作品加号（DYKiller 的 gPlusKey）挪到托盘正下方，排成侧栏第五个钮。
+// platter=nil 就恢复原位。用 transform 不用改 frame（DYKiller 每次布局
+// 都会重写 frame，但它不管 transform），移动量记在 view 身上，先减旧的
+// 再算新的，不累积。只在值真的变了时才写。
+static void DKDuoMovePlusKey(UIView *platter) {
+    UIVisualEffectView *plusKey = DKGlassPlusKeyCurrent();
+    if (!plusKey) return;
+    NSNumber *oldDx = objc_getAssociatedObject(plusKey, &kDKDuoPlusDxKey);
+    NSNumber *oldDy = objc_getAssociatedObject(plusKey, &kDKDuoPlusDyKey);
+    CGFloat dx = oldDx ? oldDx.doubleValue : 0, dy = oldDy ? oldDy.doubleValue : 0;
+    CGAffineTransform t = CGAffineTransformTranslate(plusKey.transform, -dx, -dy);
+    if (!platter || !platter.window || platter.hidden) {
+        if (dx != 0 || dy != 0) {
+            plusKey.transform = t;
+            objc_setAssociatedObject(plusKey, &kDKDuoPlusDxKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(plusKey, &kDKDuoPlusDyKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    CGRect platterFrame = [platter convertRect:platter.bounds toView:nil];
+    CGRect plusFrame = [plusKey convertRect:plusKey.bounds toView:nil];
+    if (CGRectIsEmpty(platterFrame) || CGRectIsEmpty(plusFrame)) return;
+    CGFloat ndx = CGRectGetMidX(platterFrame) - CGRectGetMidX(plusFrame);
+    CGFloat ndy = (CGRectGetMaxY(platterFrame) + 8 + CGRectGetHeight(plusFrame) / 2) - CGRectGetMidY(plusFrame);
+    if (fabs(ndx) > 1 || fabs(ndy) > 1) {
+        plusKey.transform = CGAffineTransformTranslate(t, ndx, ndy);
+        objc_setAssociatedObject(plusKey, &kDKDuoPlusDxKey, @(ndx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(plusKey, &kDKDuoPlusDyKey, @(ndy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        objc_setAssociatedObject(plusKey, &kDKDuoPlusDxKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(plusKey, &kDKDuoPlusDyKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 // 托盘在就藏玻璃栏，托盘不在就恢复。只改真的变了的状态，避免反复赋值。
-// 由 AWENormalModeTabBar 的 layoutSubviews 和播放页 VC 的
-// viewDidLayoutSubviews 一起调用：切标签、折叠展开时 VC 布局都会跑，
-// 比只靠底栏自己布局可靠；也绝不在 _UITabButton 的 layoutSubviews 里
-// 藏（v15 的教训：那会只藏不恢复，标签栏整个消失）。
+// 调用点：AWENormalModeTabBar 的 layoutSubviews、播放页 VC 的
+// viewDidLayoutSubviews、托盘自己的 layoutSubviews，还有一个 0.5 秒的
+// 定时器（见文件末尾 %ctor）。只靠布局不够：托盘是切标签时才出现的，
+// 那会儿底栏/播放页不一定重新布局，同步就没跑，玻璃栏一直亮着，
+// 切几下才没——定时器保证托盘出现半秒内就藏掉，重进也一样。
+// 也绝不在 _UITabButton 的 layoutSubviews 里藏（v15 的教训：那会只藏
+// 不恢复，标签栏整个消失）。
 static void DKDuoSyncGlassBar(void) {
-    UIView *sideBarPlatter = DKDuoFindSideBarPlatter();
+    UIView *sideBarPlatter = DKDuoFindSideBarPlatterWithHidden(YES);
     UITabBar *glassBar = nil;
     for (UIWindow *w in UIApplication.sharedApplication.windows) {
         if (!w || w.hidden || w.alpha < 0.01) continue;
         glassBar = DKDuoFindGlassBar(w);
         if (glassBar) break;
     }
+    BOOL commentOpen = DKDuoIsCommentPanelOpen();
     if (sideBarPlatter) {
         gDKDuoSideBar = sideBarPlatter;
         if (glassBar && !glassBar.hidden) glassBar.hidden = YES;
+        // 评论区开着就藏托盘，关了恢复。
+        if (commentOpen) {
+            if (!sideBarPlatter.hidden) sideBarPlatter.hidden = YES;
+        } else {
+            if (sideBarPlatter.hidden) sideBarPlatter.hidden = NO;
+        }
         // 顺手把托盘里所有按钮的图标修一遍：只靠按钮自己的 layoutSubviews
         // 不够，启动时可能还没跑到，点一下才出来。同步函数在底栏布局和
         // 播放页布局时都会跑，覆盖启动、切标签、折叠展开。
-        NSMutableArray<UIView *> *btns = [NSMutableArray array];
-        DKDuoCollectClass(sideBarPlatter, @"_UITabButton", btns);
-        for (UIView *b in btns) {
-            NSInteger idx = DKDuoSideBarButtonIndex(b, sideBarPlatter);
-            if (idx >= 0) DKDuoFixSideBarButtonIcon(b, idx);
+        if (!commentOpen) {
+            NSMutableArray<UIView *> *btns = [NSMutableArray array];
+            DKDuoCollectClass(sideBarPlatter, @"_UITabButton", btns);
+            for (UIView *b in btns) {
+                NSInteger idx = DKDuoSideBarButtonIndex(b, sideBarPlatter);
+                if (idx >= 0) DKDuoFixSideBarButtonIcon(b, idx);
+            }
         }
+        // 加号：托盘可见时挪到托盘正下方；评论区开着就恢复原位。
+        DKDuoMovePlusKey(commentOpen ? nil : sideBarPlatter);
     } else {
         gDKDuoSideBar = nil;
         if (glassBar && glassBar.hidden) glassBar.hidden = NO;
+        DKDuoMovePlusKey(nil);
     }
 }
 
@@ -666,6 +759,19 @@ NSString *DKDuoAvoidanceStatus(void) {
             glassBar ? (glassBar.hidden ? @"YES" : @"NO") : @"(没找到)",
             gDKDuoSideBar ? @"YES" : @"NO"];
     }
+    [out appendFormat:@"评论区开着=%@\n", DKDuoIsCommentPanelOpen() ? @"YES" : @"NO"];
+    {
+        UIVisualEffectView *plusKey = DKGlassPlusKeyCurrent();
+        if (plusKey) {
+            CGRect pf = plusKey.window ? [plusKey convertRect:plusKey.bounds toView:nil] : plusKey.frame;
+            [out appendFormat:@"加号 frame=%@ hidden=%@ transform=[%.2f, %.2f, %.2f, %.2f, %.1f, %.1f]\n",
+                NSStringFromCGRect(pf), plusKey.hidden ? @"YES" : @"NO",
+                plusKey.transform.a, plusKey.transform.b, plusKey.transform.c,
+                plusKey.transform.d, plusKey.transform.tx, plusKey.transform.ty];
+        } else {
+            [out appendFormat:@"加号=(没找到)\n"];
+        }
+    }
     // 侧栏按钮的图标到底有没有图（区分“框对了但没图”和“压根没修”）。
     if (platter) {
         NSMutableArray<UIView *> *siv = [NSMutableArray array];
@@ -691,7 +797,16 @@ NSString *DKDuoAvoidanceStatus(void) {
             b.hidden ? @"YES" : @"NO"];
     }
 
-    // 当前播放页的互动栈状态。
+    // v18：托盘自己的布局——托盘出现/移动时就同步一次，
+// 不用等底栏或播放页布局（它们不一定跑）。
+%hook _UITabBarItemPlatterView
+- (void)layoutSubviews {
+    %orig;
+    DKDuoSyncGlassBar();
+}
+%end
+
+// 当前播放页的互动栈状态。
     UIWindow *keyWindow = UIApplication.sharedApplication.keyWindow;
     UIView *root = keyWindow.rootViewController.view;
     NSMutableArray<UIView *> *stacks = [NSMutableArray array];
@@ -707,4 +822,18 @@ NSString *DKDuoAvoidanceStatus(void) {
             NSStringFromCGAffineTransform(stack.transform)];
     }
     return out;
+}
+
+// v18：0.5 秒定时器，一直调 DKDuoSyncGlassBar。只靠布局不够——
+// 托盘是切标签时才出现的，那会儿底栏/播放页不一定重新布局，
+// 同步就没跑，玻璃栏一直亮着。定时器保证托盘出现半秒内就藏掉，
+// 重进抖音也一样。同步函数本身只改真的变了的状态，空跑不花什么。
+%ctor {
+    %init;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+            (void)timer;
+            DKDuoSyncGlassBar();
+        }];
+    });
 }
