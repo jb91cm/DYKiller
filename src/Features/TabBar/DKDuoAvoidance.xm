@@ -95,6 +95,12 @@
 //     视频卡在第一帧，测的时候留意一下网络。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
+// v24（2026-12-02）：只改 v23 的加号处理。用户说“不用隐藏，加号
+// 我可以用别的来隐藏，你把别的修一下就行”——加号留给用户用别的
+// 办法处理，本文件不再藏它、也不移它（只读不写，诊断照常报它的
+// frame/hidden）。其他三处和 v23 一样：轻量再藏、图标读玻璃栏自己
+// 的图、夹回修正过大时复位。
+//
 // v23（2026-12-02）：v22 的诊断 zip（22:49 导出，重开后侧栏切过标签）
 // 证明了两件事：
 //  1. 底栏和加号都没藏住（玻璃栏 hidden=NO、加号原位可见），图标还是 0/8，
@@ -138,7 +144,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV23-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV24-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -467,16 +473,11 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 // 就是栽在这：DKDuoAvoidance.xm:412 use of undeclared identifier）。
 static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index);
 
-// 发作品加号（DYKiller 的 gPlusKey）：用户说不要也行（v22）。
-// 托盘在就藏起来，托盘不在（比如没进侧栏态）就恢复，不再移位置。
-// v21 的 center 定位本身没跑飞，但折叠态托盘底下根本没地方放
-// （托盘底 654 + 8 + 31 = 693 > 屏高 678，加号半截在屏外），
-// 挪来挪去没有意义，直接藏掉最干净。
-static void DKDuoSyncPlusKey(BOOL hide) {
-    UIVisualEffectView *plusKey = DKGlassPlusKeyCurrent();
-    if (!plusKey) return;
-    if (plusKey.hidden != hide) plusKey.hidden = hide;
-}
+// v24：加号不动。用户说“不用隐藏，加号我可以用别的来隐藏”——
+// 加号（gPlusKey）留给用户用别的办法处理，我的代码不再藏它、
+// 也不移它（v21 的移位和 v22/v23 的隐藏都去掉）。只修别的：
+// 底栏轻量再藏、图标读玻璃栏自己的图、夹回修正过大时复位。
+// 诊断里仍会报加号的 frame/hidden，只读不写。
 
 // 托盘在就藏玻璃栏，托盘不在就恢复。只改真的变了的状态，避免反复赋值。
 // 调用点：AWENormalModeTabBar 的 layoutSubviews、播放页 VC 的
@@ -518,12 +519,9 @@ static void DKDuoSyncGlassBar(void) {
                 if (idx >= 0) DKDuoFixSideBarButtonIcon(b, idx);
             }
         }
-        // 加号：托盘在就藏掉（用户说不要也行），托盘不在就恢复。
-        DKDuoSyncPlusKey(YES);
     } else {
         gDKDuoSideBar = nil;
         if (glassBar && glassBar.hidden) glassBar.hidden = NO;
-        DKDuoSyncPlusKey(NO);
     }
 }
 
@@ -535,7 +533,6 @@ static void DKDuoSyncGlassBar(void) {
 static void DKDuoRehideGlassBar(void) {
     if (!gDKDuoSideBar || !gDKDuoGlassBar) return;
     if (!gDKDuoGlassBar.hidden) gDKDuoGlassBar.hidden = YES;
-    if (!gDKDuoCommentOpen) DKDuoSyncPlusKey(YES);
 }
 
 %hook AWENormalModeTabBar
