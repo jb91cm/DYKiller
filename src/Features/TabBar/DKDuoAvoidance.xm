@@ -33,15 +33,22 @@
 // v13（2026-12-02）：v12 编译失败——两个 static const char 键没写初始值，
 // C++ 不允许 const 对象默认初始化。修法：两处都加上 = 0。
 //
+// v14（2026-12-02）：用户说侧栏能点了但图标不显示。诊断里看到
+// _UITabButton 里的图标只有 1.33x1.33，标题容器 alpha=0。修法：
+// 钩 _UITabButton 的 layoutSubviews，侧栏里的按钮每次布局都把图标
+// 点亮（没图就从 AWEFakeTabBar 的 item 拿对应标签的图补上，放大到
+// 28x28 居中），标题容器 alpha 抬回 1；同时顺手把底栏藏掉（只靠
+// 底栏自己的 layoutSubviews 不够，展开/折叠切换时它可能不重新布局）。
+//
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV13-20261202
+// DKDuoAvoidanceV14-20261202
 
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV13-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV14-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -370,6 +377,49 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
 }
 %end
 
+// v14：侧栏能点了但图标不显示。诊断里看到 _UITabButton 里的图标
+// UIImageView 只有 1.33x1.33，标题容器 TitleWrapperView 的 alpha=0，
+// 所以侧栏看起来是空的。修法：每次布局时把按钮里的图标点亮——
+// 有图标就放大居中显示，没图标就从抖音 AWEFakeTabBar 的 item 里拿
+// 对应标签的图补上；标题容器也把 alpha 抬回 1。
+static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
+    UIWindow *window = UIApplication.sharedApplication.keyWindow;
+    if (!window) return nil;
+    NSMutableArray<UIView *> *bars = [NSMutableArray array];
+    DKDuoCollectClass(window, @"UITabBar", bars);
+    for (UIView *bar in bars) {
+        if (![NSStringFromClass(bar.class) isEqualToString:@"AWEFakeTabBar"]) continue;
+        NSArray *items = [bar valueForKey:@"items"];
+        if (items && index < (NSUInteger)items.count) {
+            id item = items[index];
+            UIImage *image = [item valueForKey:@"image"];
+            if (image) return image;
+        }
+    }
+    return nil;
+}
+
+static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index) {
+    if (!button) return;
+    UIImage *icon = (index >= 0) ? DKDuoTabIconForIndex((NSUInteger)index) : nil;
+    NSMutableArray<UIView *> *imageViews = [NSMutableArray array];
+    DKDuoCollectClass(button, @"UIImageView", imageViews);
+    for (UIView *iv in imageViews) {
+        UIImageView *imageView = (UIImageView *)iv;
+        if (icon && !imageView.image) imageView.image = icon;
+        imageView.hidden = NO;
+        imageView.alpha = 1.0;
+        // 图标放大到看得见的尺寸，居中偏上（按钮 44x58）。
+        CGFloat size = 28;
+        imageView.frame = CGRectMake((CGRectGetWidth(button.bounds) - size) / 2.0, 8, size, size);
+        imageView.contentMode = UIViewContentModeScaleAspectFit;
+    }
+    // 标题容器默认 alpha=0，点亮它（标题本身是空字串，不会多出文字）。
+    NSMutableArray<UIView *> *wrappers = [NSMutableArray array];
+    DKDuoCollectClassSuffix(button, @"TitleWrapperView", wrappers);
+    for (UIView *w in wrappers) { w.hidden = NO; w.alpha = 1.0; }
+}
+
 // 侧栏按钮点按转发：_UITabButton 是 UIControl，点按会走
 // sendActionsForControlEvents:。只拦截侧栏托盘里的按钮（竖托盘、靠右），
 // 按它在托盘里的上下顺序算出是第几个标签，转发去点抖音对应的真按钮。
@@ -382,6 +432,20 @@ static UITabBar *DKDuoFindGlassBar(UIView *douyinBar) {
         if (index >= 0) DKDuoTapDouyinTab(nil, (NSUInteger)index);
     }
     %orig;
+}
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *platter = DKDuoSideBarPlatterForButton((UIView *)self);
+    if (platter) {
+        NSInteger index = DKDuoSideBarButtonIndex((UIView *)self, platter);
+        if (index >= 0) DKDuoFixSideBarButtonIcon((UIView *)self, index);
+        // 侧栏按钮每次布局都顺手把底栏藏掉：只靠底栏自己的
+        // layoutSubviews 不够，展开/折叠切换时它可能不重新布局，
+        // 底栏就会一直留着。
+        UIView *glassBar = DKDuoFindGlassBar();
+        if (glassBar) glassBar.hidden = YES;
+    }
 }
 %end
 
