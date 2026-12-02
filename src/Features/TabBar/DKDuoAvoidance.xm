@@ -95,11 +95,26 @@
 //     视频卡在第一帧，测的时候留意一下网络。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
-// v24（2026-12-02）：只改 v23 的加号处理。用户说“不用隐藏，加号
-// 我可以用别的来隐藏，你把别的修一下就行”——加号留给用户用别的
-// 办法处理，本文件不再藏它、也不移它（只读不写，诊断照常报它的
-// frame/hidden）。其他三处和 v23 一样：轻量再藏、图标读玻璃栏自己
-// 的图、夹回修正过大时复位。
+// v25（2026-12-02）：用户看了几张截图对比，说互动图标有时候看不到，
+// 刚进抖音底栏也还在。两处改动：
+//  1. 启动底栏：v24 的再藏要等完整同步先把托盘/玻璃栏写进缓存，
+//     玻璃栏第一次布局时缓存还是空的，再藏就是空操作，底栏就一直
+//     在，直到切一次标签触发完整同步才藏掉。修法：再藏不再依赖缓存——
+//     玻璃栏 layoutSubviews 钩子里的 self 就是玻璃栏本身，直接藏它；
+//     托盘先读缓存，缓存空就用 self.window 现找一次（只找托盘，
+//     不扫整棵树、不修图标），找到也写进缓存。
+//  2. 互动图标有时候看不到：几张截图对比——展开态竖视频按钮在右边
+//     是对的；折叠态横视频（上下黑边那种）按钮要么被拉到左边缘，
+//     要么干脆没有。根因是栈的自然位置是按展开态（951 宽）排的，
+//     折叠后（466 宽）量出来是错的；v24 的保护是修正量过大时直接
+//     复位，但复位后栈还留在展开态的位置（比如 x=871，在屏外），
+//     按钮就看不见了。修法：复位的同时请父视图重新布局一次
+//     （setNeedsLayout），让抖音按当前窗口尺寸重新排栈的位置；
+//     每个栈最多 1 秒请一次，避免自己引发布局循环。下一局布局
+//     量到新位置后，正常夹回。
+// 卡第一帧：侧栏点朋友不卡、点首页还卡——跟回首页恢复播放有关，
+// 不是每次切标签都发生；v24 那份是在设置里导的，抓不到卡住那一刻，
+// 还在等用户在抖音里、首页视频停在第一帧时直接导一份。
 //
 // v23（2026-12-02）：v22 的诊断 zip（22:49 导出，重开后侧栏切过标签）
 // 证明了两件事：
@@ -144,7 +159,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV24-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV25-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -280,8 +295,18 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     // 被拉到左边缘 x=12 就是这么来的）。直接把 transform 复位，
     // 让抖音自己重新排，下一局布局再量新的，不硬拉。
     // 复位也会清掉 DYKiller 的上下移，但它每局布局都会重设，不怕丢。
+    // v25：光复位不够——栈还留在展开态的位置（比如 x=871，在屏外），
+    // 按钮就看不见了。所以复位的同时请父视图重新布局一次，让抖音
+    // 按当前窗口尺寸重新排栈的位置；每个栈最多 1 秒请一次，
+    // 避免自己引发布局循环。
     if (fabs(dx) > 150 || fabs(dy) > 300) {
         view.transform = CGAffineTransformIdentity;
+        NSDate *last = objc_getAssociatedObject(view, &kDKDuoStackRelayoutKey);
+        if (!last || [[NSDate date] timeIntervalSinceDate:last] > 1.0) {
+            objc_setAssociatedObject(view, &kDKDuoStackRelayoutKey, [NSDate date], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [view.superview setNeedsLayout];
+            [view setNeedsLayout];
+        }
         return;
     }
     view.transform = CGAffineTransformTranslate(view.transform, dx, dy);
@@ -328,6 +353,8 @@ static NSArray<UIView *> *DKDuoDouyinTabButtons(void) {
 // 注意：_UITabBarItemPlatterView 是 Swift 类，类名带 UIKit. 前缀，
 // 所以按后缀匹配，不能用 isEqualToString。
 static UIView *gDKDuoSideBar = nil;
+// v25：栈请重新布局的时间戳（每个栈最多 1 秒请一次），防布局循环。
+static const char kDKDuoStackRelayoutKey;
 // v23：轻量“再藏一次”用的缓存，由完整同步 DKDuoSyncGlassBar 维护，
 // 再藏函数自己不遍历整棵树。
 static UITabBar *gDKDuoGlassBar = nil;
@@ -530,9 +557,19 @@ static void DKDuoSyncGlassBar(void) {
 // 两边来回改，切标签时正撞上播放器启动。玻璃栏自己的 layoutSubviews
 // 跑在 DYKiller 布局后面，在这里再藏一次就是“最后说话”，把拉锯停掉。
 // 只在值真的变了时才写，是空操作就不碰，避免自己引发布局循环。
-static void DKDuoRehideGlassBar(void) {
-    if (!gDKDuoSideBar || !gDKDuoGlassBar) return;
-    if (!gDKDuoGlassBar.hidden) gDKDuoGlassBar.hidden = YES;
+// v25：不再依赖缓存——钩子里的 self 就是玻璃栏本身，直接藏它；
+// 托盘先读缓存，缓存空就用 self.window 现找一次（只找托盘，
+// 不扫整棵树、不修图标），找到也写进缓存。这样玻璃栏第一次布局
+// 就能藏掉，不用等切一次标签。
+static void DKDuoRehideGlassBar(UITabBar *glassBar) {
+    if (!glassBar) return;
+    UIView *platter = gDKDuoSideBar;
+    if (!platter && glassBar.window) {
+        platter = DKDuoFindSideBarPlatterWithHidden(YES);
+        if (platter) gDKDuoSideBar = platter;
+    }
+    if (!platter) return;
+    if (!glassBar.hidden) glassBar.hidden = YES;
 }
 
 %hook AWENormalModeTabBar
@@ -770,7 +807,7 @@ static void DKDuoFixStack(UIView *stack) {
     %orig;
     id delegate = self.delegate;
     if (delegate && [NSStringFromClass(((NSObject *)delegate).class) isEqualToString:@"DKGlassTabBarProxy"]) {
-        DKDuoRehideGlassBar();
+        DKDuoRehideGlassBar(self);
     }
 }
 %end
