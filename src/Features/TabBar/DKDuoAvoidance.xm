@@ -86,7 +86,10 @@
 
 // DYKiller 的 + 按钮（gPlusKey），在 DKGlassTabBar.xm 里，用这个函数拿。
 // 只做前置声明，不引整个头文件，避免牵连别的依赖。
-extern UIVisualEffectView *DKGlassPlusKeyCurrent(void);
+// 注意：DKGlassTabBar.h 里这个函数在 extern "C" 块里声明，定义是 C 链接；
+// 这里必须同样写 extern "C"，否则 .xm 按 C++ 编译会生成修饰过的符号名，
+// 链接时报 Undefined symbols（构建 #18 就是这么失败的）。
+extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 // 加号上次的移动量（DKDuoMovePlusKey 用，先减旧的再算新的，不累积）。
 static const char kDKDuoPlusDxKey = 0;
