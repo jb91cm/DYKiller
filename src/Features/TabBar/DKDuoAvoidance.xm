@@ -95,31 +95,35 @@
 //     视频卡在第一帧，测的时候留意一下网络。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
-// v22（2026-12-02）：v21 的诊断 zip（折叠态，22:05 导出）证明 v21
-// 确实在跑（加号 transform 回到单位矩阵，不再跑飞），但也暴露了
-// 三个真问题：
-//  1. 互动栈 ty 叠到 1041~1216：v21 的 cell 可见判定放过了邻页——
-//     cell 框往外扩 8pt 之后仍和窗口相交，紧贴屏幕边缘的邻页 cell
-//     也算“可见”，切视频滑动时邻页栈就被拽到当前屏上。修法：改成
-//     “中心点”判定——只有祖先 cell 的窗口 frame 包含窗口中心点的栈
-//     才修；找不到 cell 时默认不修。
-//  2. 刚进抖音底栏还在，切一下标签才没：启动时托盘出现不一定走
-//     layoutSubviews（创建时 frame 已定），底栏/播放页的布局又可能
-//     跑在托盘出现之前，同步全错过了。修法：托盘和玻璃栏进窗口时
-//     （didMoveToWindow）各同步一次，再加启动后 1 秒、3 秒各一次的
-//     一次性补同步（不是重复定时器，v19 去掉的定时器不加回来）。
-//  3. 加号：用户说不要也行。折叠态托盘底下根本没地方放（托盘底 654
-//     + 8 + 31 = 693 > 屏高 678，加号半截在屏外），v21 的 center
-//     定位本身没跑飞，但挪来挪去没有意义。修法：托盘在就直接藏掉，
-//     托盘不在就恢复，不再移位置。
-//  4. 删掉 v21 的玻璃栏 layoutSubviews 同步点：它每次玻璃栏布局都跑
-//     一遍整棵树遍历 + 图标修复，主线程来回跑，播放时也可能撞上；
-//     卡第一帧的嫌疑之一，先砍掉。播放器在诊断里显示“播放中”
-//     （暂停图标透明），不是被暂停了；每个视频都卡第一帧、点暂停再
-//     继续就好——用户正在重装清数据对照测，v22 这边先把可疑的 churn 砍掉。
+// v23（2026-12-02）：v22 的诊断 zip（22:49 导出，重开后侧栏切过标签）
+// 证明了两件事：
+//  1. 底栏和加号都没藏住（玻璃栏 hidden=NO、加号原位可见），图标还是 0/8，
+//     但夹回的 transform 还在（dx=-122/-374、ty≈595）——说明我的钩子在跑，
+//     同步也在跑，但 DYKiller 自己的布局每次都在我后面把底栏恢复显示。
+//     v21 有个跟在 DYKiller 布局后面的同步点（玻璃栏自己的
+//     layoutSubviews），v22 为了省主线程开销删了它，结果没人“最后说话”，
+//     两边来回改显隐，切标签时正撞上播放器启动，很可能就是卡第一帧的
+//     原因之一。修法：恢复玻璃栏 layoutSubviews 同步点，但只做轻量
+//     “再藏一次”（只改显隐，不扫整棵树、不修图标），用缓存的托盘、
+//     玻璃栏和评论区状态，不遍历。
+//  2. 夹回把右栈拉到左边缘（x=12，dx=-374）：修正量太大——栈的自然位置
+//     是按展开态（951 宽）排的，折叠后（466 宽）量出来就是错的，
+//     越补越偏。修法：修正量过大（|dx|>150 或 |dy|>300）时直接把
+//     transform 复位，让抖音自己重新排，下一局布局再量新的，不硬拉。
+//  3. 图标还是 0/8：干净重装后 DKTabIconOverlay / AWEFakeTabBar
+//     一直拿不到图（冷缓存）。但诊断证明玻璃栏自己的 items 有图
+//     （首页/朋友/消息 30x18、我 15x18）。修法：图标来源改成先读
+//     玻璃栏 items[index].image / selectedImage，拿不到再回落到
+//     原来的两路。
+// 卡第一帧本身：诊断里 4 个播放器的暂停图标全是透明（alpha=0），
+// 即播放器自认“播放中”，画面却停在第一帧；点暂停再继续就好。
+// 用户已排除别的插件和旧数据；v23 先把显隐拉锯停掉再测，
+// 若还卡，下一步是对照：关掉 DYKiller 用干净抖音（Force Duo 照开）
+// 刷视频、切标签——干净抖音也卡就是抖音/Force Duo/网络的问题，
+// 不是插件的；不卡就是插件这边的问题。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV22-20261202
+// DKDuoAvoidanceV23-20261202
 
 #import "DouyinHeaders.h"
 
@@ -134,7 +138,7 @@ extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV22-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV23-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -265,6 +269,15 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
         dy = winH * 0.5 - CGRectGetMidY(winFrame);
     }
     if (fabs(dx) < 2 && fabs(dy) < 2) return;
+    // v23：修正量过大说明量到的是过期位置（比如按展开态排的栈，
+    // 折叠后还在用旧 frame），硬拉只会把按钮拽到对面去（诊断里右栈
+    // 被拉到左边缘 x=12 就是这么来的）。直接把 transform 复位，
+    // 让抖音自己重新排，下一局布局再量新的，不硬拉。
+    // 复位也会清掉 DYKiller 的上下移，但它每局布局都会重设，不怕丢。
+    if (fabs(dx) > 150 || fabs(dy) > 300) {
+        view.transform = CGAffineTransformIdentity;
+        return;
+    }
     view.transform = CGAffineTransformTranslate(view.transform, dx, dy);
 }
 
@@ -309,6 +322,10 @@ static NSArray<UIView *> *DKDuoDouyinTabButtons(void) {
 // 注意：_UITabBarItemPlatterView 是 Swift 类，类名带 UIKit. 前缀，
 // 所以按后缀匹配，不能用 isEqualToString。
 static UIView *gDKDuoSideBar = nil;
+// v23：轻量“再藏一次”用的缓存，由完整同步 DKDuoSyncGlassBar 维护，
+// 再藏函数自己不遍历整棵树。
+static UITabBar *gDKDuoGlassBar = nil;
+static BOOL gDKDuoCommentOpen = NO;
 
 // 在 view 的子树里收集所有类名以 suffix 结尾的视图（Swift 类带模块前缀）。
 static void DKDuoCollectClassSuffix(UIView *view, NSString *suffix, NSMutableArray<UIView *> *out) {
@@ -479,6 +496,8 @@ static void DKDuoSyncGlassBar(void) {
         if (glassBar) break;
     }
     BOOL commentOpen = DKDuoIsCommentPanelOpen();
+    gDKDuoCommentOpen = commentOpen;
+    if (glassBar) gDKDuoGlassBar = glassBar;
     if (sideBarPlatter) {
         gDKDuoSideBar = sideBarPlatter;
         if (glassBar && !glassBar.hidden) glassBar.hidden = YES;
@@ -506,6 +525,17 @@ static void DKDuoSyncGlassBar(void) {
         if (glassBar && glassBar.hidden) glassBar.hidden = NO;
         DKDuoSyncPlusKey(NO);
     }
+}
+
+// v23：轻量“再藏一次”——只改显隐，不遍历、不修图标。
+// 完整同步藏掉底栏后，DYKiller 自己的布局有时会在后面又把它恢复显示，
+// 两边来回改，切标签时正撞上播放器启动。玻璃栏自己的 layoutSubviews
+// 跑在 DYKiller 布局后面，在这里再藏一次就是“最后说话”，把拉锯停掉。
+// 只在值真的变了时才写，是空操作就不碰，避免自己引发布局循环。
+static void DKDuoRehideGlassBar(void) {
+    if (!gDKDuoSideBar || !gDKDuoGlassBar) return;
+    if (!gDKDuoGlassBar.hidden) gDKDuoGlassBar.hidden = YES;
+    if (!gDKDuoCommentOpen) DKDuoSyncPlusKey(YES);
 }
 
 %hook AWENormalModeTabBar
@@ -536,7 +566,24 @@ static void DKDuoSyncGlassBar(void) {
 // 有图标就放大居中显示，没图标就从抖音 AWEFakeTabBar 的 item 里拿
 // 对应标签的图补上；标题容器也把 alpha 抬回 1。
 static UIImage *DKDuoTabIconForIndex(NSUInteger index) {
-    // 首选：抖音真按钮上的 DKTabIconOverlay（DYKiller 自己的图标，一定有图）。
+    // v23 首选：玻璃栏自己的 items 里的图（诊断证明有图：首页/朋友/消息
+    // 30x18、我 15x18）。干净重装后 DKTabIconOverlay / AWEFakeTabBar
+    // 一直拿不到图（冷缓存），读玻璃栏自己的图不依赖缓存。
+    UITabBar *glassBar = gDKDuoGlassBar;
+    if (!glassBar) {
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            if (!w || w.hidden || w.alpha < 0.01) continue;
+            glassBar = DKDuoFindGlassBar(w);
+            if (glassBar) break;
+        }
+    }
+    if (glassBar && index < (NSUInteger)glassBar.items.count) {
+        id item = glassBar.items[index];
+        UIImage *image = [item valueForKey:@"image"];
+        if (!image) image = [item valueForKey:@"selectedImage"];
+        if (image) return image;
+    }
+    // 其次：抖音真按钮上的 DKTabIconOverlay（DYKiller 自己的图标，一定有图）。
     NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
     if (index < (NSUInteger)buttons.count) {
         UIView *btn = buttons[index];
@@ -709,11 +756,9 @@ static void DKDuoFixStack(UIView *stack) {
 }
 %end
 
-// v22：删掉 v21 的玻璃栏 layoutSubviews 同步点——它每次玻璃栏布局都跑
-// 一遍整棵树遍历 + 图标修复，主线程来回跑，播放时也可能撞上；
-// 卡第一帧的嫌疑之一，先砍掉。改成 didMoveToWindow：玻璃栏进窗口时
-// 同步一次（启动时托盘出现、玻璃栏进窗口就是这个时机），之后靠底栏
-// 布局/播放页布局/托盘布局跟进。只对玻璃栏本身生效（delegate 是
+// v23：恢复 layoutSubviews，但只做轻量再藏（DKDuoRehideGlassBar），
+// 不跑完整同步——完整同步藏掉后 DYKiller 的布局有时又恢复显示，
+// 这里是跟在它后面的“最后说话”。只对玻璃栏本身生效（delegate 是
 // DKGlassTabBarProxy 的那个），抖音自己的 AWEFakeTabBar /
 // AWENormalModeTabBar 不动。
 %hook UITabBar
@@ -722,6 +767,13 @@ static void DKDuoFixStack(UIView *stack) {
     id delegate = self.delegate;
     if (delegate && [NSStringFromClass(((NSObject *)delegate).class) isEqualToString:@"DKGlassTabBarProxy"]) {
         DKDuoSyncGlassBar();
+    }
+}
+- (void)layoutSubviews {
+    %orig;
+    id delegate = self.delegate;
+    if (delegate && [NSStringFromClass(((NSObject *)delegate).class) isEqualToString:@"DKGlassTabBarProxy"]) {
+        DKDuoRehideGlassBar();
     }
 }
 %end
