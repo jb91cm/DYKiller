@@ -70,10 +70,33 @@
 //     修法：先把旧量从当前位置里减掉，得到加号的原位，
 //     再算原位到目标的距离，这样每次算出来的都一样，不跳了。
 // v19 去掉定时器的改动保留。
+//
+// v21（2026-12-02）：v20 的诊断 zip（折叠态）证明底栏藏住了、
+// 图标都有图了，但也暴露了三个真问题：
+//  1. 加号的 transform 跑飞到了 (15393, 7294)：v20“先减旧量再算原位”
+//     有个致命前提——transform 里的平移量必须等于记的旧量。但 DYKiller
+//     自己的布局每次都会重设加号的 frame（CALayer 设 frame 会把 transform
+//     的视觉效果吸收掉），记的旧量和实际位置一对不上，越算越偏。
+//     修法：不用 transform、不记旧量，直接定 center——定到同一个值
+//     就是空操作，永远跑不飞；DYKiller 再重设 frame，下次同步再定回来。
+//     另加一个同步点：玻璃栏自己的 layoutSubviews 跑完后也同步一次，
+//     跟在 DYKiller 自己的布局后面。
+//  2. 互动栈的 transform 叠到了 ty=4000：同款毛病——“先减旧量再重算”
+//     要求 transform 里的量等于记的旧量，但 DYKiller 的互动上下移每次
+//     布局都会重设栈的 transform，一对不上就越减越偏；而且切视频时
+//     上下预加载的邻页栈也被一并拽到屏幕中央，切过去时按钮位置就是错的。
+//     修法：夹回改成无状态——每次只量当前 frame，有多少出界就补多少，
+//     不记旧量、不减旧量；cell 在屏幕外的栈直接跳过不动。
+//  3. 切标签回首页偶尔没声音、停第一帧：侧栏点按走了两次切标签——
+//     我的钩子转一次，%orig 再走 DYKiller 自己的代理转一次，两次切换
+//     撞上播放器启动，时好时坏。用户早说过侧栏点按本来就是好的，
+//     我的转发是多余的。修法：删掉转发，只走 %orig，让 DYKiller 的
+//     代理自己转。另：截图里还有“目前无网络可用”，网不好本身也会让
+//     视频卡在第一帧，测的时候留意一下网络。
 // 注意：%hook 必须在顶层，不能写进函数里（v18 构建 #17 就是栽在这）。
 //
 // 二进制验证标记（编译后用 strings 查这个串确认本文件已编入）：
-// DKDuoAvoidanceV20-20261202
+// DKDuoAvoidanceV21-20261202
 
 #import "DouyinHeaders.h"
 
@@ -86,12 +109,9 @@
 // 链接时报 Undefined symbols（构建 #18 就是这么失败的）。
 extern "C" UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
-// 加号上次的移动量（DKDuoMovePlusKey 用，先减旧的再算新的，不累积）。
-static const char kDKDuoPlusDxKey = 0;
-static const char kDKDuoPlusDyKey = 0;
 #import <objc/message.h>
 
-static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV20-20261202";
+static NSString *const kDKDuoV4Marker = @"DKDuoAvoidanceV21-20261202";
 
 // 右侧为系统侧栏预留的宽度。
 static const CGFloat kDKDuoSideBarReserve = 110.0;
@@ -167,11 +187,27 @@ static void DKDuoForceVisible(UIView *view) {
 // 修正量用“叠加平移”的方式加到现有 transform 上，不覆盖 transform，
 // 这样 DYKiller 的上下移（垂直平移）能继续生效。
 // 但叠加有个坑：栈切到新视频、折叠展开时位置会变，上一次的修正量就过期了，
-// 如果不清掉就越叠越偏（诊断里栈的 transform ty 叠到了 5000 多，按钮被推出屏幕）。
-// 所以把上一次的修正量（dx, dy）记在 view 身上，每次先减掉旧的再重算，
-// 修正量永远从零开始算，不会累积。DYKiller 自己的上下移不受影响（只减我自己的）。
-static const char kDKDuoClampDxKey = 0;
-static const char kDKDuoClampDyKey = 0;
+// v21：夹回改成无状态——每次只量当前 frame，有多少出界就补多少，
+// 不记旧量、不减旧量。之前“先减旧量再重算”的做法有个前提：transform 里
+// 的平移量必须等于记的旧量。但 DYKiller 自己的钩子（互动上下移）每次
+// 布局都会重设栈的 transform，抖音切视频时栈也会重建，记的旧量和实际
+// transform 一对不上，减的那一下本身就把栈推偏了，越减越偏，诊断里
+// 栈的 ty 叠到了 4000。无状态做法不会跑飞：补的量永远等于当前量到的误差。
+// 另外只修当前这一页的栈：切视频时上下预加载的邻页栈也在树里，
+// 它们的 cell 在屏幕外，之前也被一并拽到屏幕中央（ty 几千），
+// 切过去时按钮位置就是错的。cell 不可见的栈直接跳过不动。
+static BOOL DKDuoStackCellIsVisible(UIView *stack) {
+    UIView *v = stack.superview;
+    while (v) {
+        if ([v isKindOfClass:UITableViewCell.class] || [v isKindOfClass:UICollectionViewCell.class]) {
+            if (!v.window) return NO;
+            CGRect f = [v convertRect:v.bounds toView:nil];
+            return CGRectIntersectsRect(CGRectInset(f, -8, -8), v.window.bounds);
+        }
+        v = v.superview;
+    }
+    return YES; // 找不到 cell（结构变了）时默认照旧处理，不静默失效
+}
 
 static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     if (!view || !view.window) return;
@@ -179,15 +215,7 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     CGFloat winW = CGRectGetWidth(window.bounds);
     CGFloat winH = CGRectGetHeight(window.bounds);
     if (winW < 1 || winH < 1) return;
-
-    // 先减掉上一次我加的修正量，还原到 DYKiller / 抖音的原始位置再重算。
-    NSNumber *oldDx = objc_getAssociatedObject(view, &kDKDuoClampDxKey);
-    NSNumber *oldDy = objc_getAssociatedObject(view, &kDKDuoClampDyKey);
-    CGFloat prevDx = oldDx ? oldDx.doubleValue : 0;
-    CGFloat prevDy = oldDy ? oldDy.doubleValue : 0;
-    if (prevDx != 0 || prevDy != 0) {
-        view.transform = CGAffineTransformTranslate(view.transform, -prevDx, -prevDy);
-    }
+    if (!DKDuoStackCellIsVisible(view)) return;
 
     CGRect winFrame = [view convertRect:view.bounds toView:nil];
     if (CGRectIsEmpty(winFrame) || CGRectIsNull(winFrame)) return;
@@ -207,14 +235,8 @@ static void DKDuoClampIntoView(UIView *view, CGFloat sideBarReserve) {
     } else if (CGRectGetMinY(winFrame) >= winH) {
         dy = winH * 0.5 - CGRectGetMidY(winFrame);
     }
-    if (fabs(dx) < 2 && fabs(dy) < 2) {
-        objc_setAssociatedObject(view, &kDKDuoClampDxKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(view, &kDKDuoClampDyKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
+    if (fabs(dx) < 2 && fabs(dy) < 2) return;
     view.transform = CGAffineTransformTranslate(view.transform, dx, dy);
-    objc_setAssociatedObject(view, &kDKDuoClampDxKey, @(dx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(view, &kDKDuoClampDyKey, @(dy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 #pragma mark - 抖音真按钮
@@ -244,46 +266,12 @@ static NSArray<UIView *> *DKDuoDouyinTabButtons(void) {
     return buttons;
 }
 
-// 从 view 的响应链往上找 UITabBarController（照搬 DYKiller 的做法）。
-static UITabBarController *DKDuoControllerForView(UIView *view) {
-    for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:UITabBarController.class]) return (UITabBarController *)responder;
-    }
-    return nil;
-}
-
-// 按标题（首页/朋友/消息/我）或下标，找到侧栏 item 对应的抖音真按钮，点它。
-// 必须走抖音底栏控制器的 tabBarButtonDidTouchUpInside:gestureRecognizer: 回调
-// 并回传按钮的手势，只调 sendActionsForControlEvents 切不了页（DYKiller 的注释）。
-static void DKDuoTapDouyinTab(UITabBarItem *item, NSUInteger index) {
-    NSArray<UIView *> *buttons = DKDuoDouyinTabButtons();
-    if (buttons.count == 0) return;
-    UIView *target = nil;
-    NSString *title = item.title;
-    if (title.length > 0) {
-        for (UIView *b in buttons) {
-            NSString *label = b.accessibilityLabel;
-            if (label.length > 0 && [label isEqualToString:title]) { target = b; break; }
-        }
-    }
-    if (!target && index < buttons.count) target = buttons[index];
-    if (!target) return;
-    UIView *douyinBar = target;
-    while (douyinBar.superview && ![NSStringFromClass(douyinBar.class) isEqualToString:@"AWENormalModeTabBar"]) {
-        douyinBar = douyinBar.superview;
-    }
-    UITabBarController *controller = DKDuoControllerForView(douyinBar);
-    SEL selector = NSSelectorFromString(@"tabBarButtonDidTouchUpInside:gestureRecognizer:");
-    if (controller && [controller respondsToSelector:selector]) {
-        id gesture = DKDuoValue(target, @"singleTapGes");
-        ((void (*)(id, SEL, id, id))objc_msgSend)(controller, selector, target, gesture);
-        return;
-    }
-    // 兜底：控制器回调不可用时，再试一次 UIControl 点按。
-    if ([target isKindOfClass:UIControl.class]) {
-        [(UIControl *)target sendActionsForControlEvents:UIControlEventTouchUpInside];
-    }
-}
+// v21：删掉了侧栏点按转发（DKDuoTapDouyinTab 及找控制器的辅助函数）。
+// 点按走了两次切标签——我的钩子转一次，%orig 再走 DYKiller 自己的代理
+//（DKGlassTabBarProxy）转一次，两次切换撞上播放器启动，就是切标签回首页
+// 偶尔没声音、停第一帧的原因。用户早说过侧栏点按本来就是好的，DYKiller
+// 的代理自己会转，我的转发是多余的。现在 _UITabButton 的钩子只走 %orig。
+// DKDuoDouyinTabButtons 保留：图标修复和诊断还在用它。
 
 #pragma mark - 侧栏：SwiftUI 托盘检测
 
@@ -437,38 +425,23 @@ static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index);
 // platter=nil 就恢复原位。用 transform 不用改 frame（DYKiller 每次布局
 // 都会重写 frame，但它不管 transform），移动量记在 view 身上，先减旧的
 // 再算新的，不累积。只在值真的变了时才写。
+// v21：不用 transform，不记旧量，直接定 center。
+// v20 的“先减旧量再算原位”有个致命前提：transform 里的平移量必须等于
+// 记的旧量。但 DYKiller 自己的布局每次都会重设加号的 frame（CALayer 设
+// frame 会把 transform 的视觉效果吸收掉），记的旧量和实际位置一对不上，
+// 越算越偏，诊断里 transform 跑到了 (15393, 7294)，只剩 DYKiller 在兜底
+// 才没飞出屏幕。直接定 center 是幂等的：定到同一个值就是空操作，
+// 永远跑不飞；DYKiller 之后再重设 frame，下一次同步也会再定回来。
 static void DKDuoMovePlusKey(UIView *platter) {
     UIVisualEffectView *plusKey = DKGlassPlusKeyCurrent();
-    if (!plusKey) return;
-    NSNumber *oldDx = objc_getAssociatedObject(plusKey, &kDKDuoPlusDxKey);
-    NSNumber *oldDy = objc_getAssociatedObject(plusKey, &kDKDuoPlusDyKey);
-    CGFloat dx = oldDx ? oldDx.doubleValue : 0, dy = oldDy ? oldDy.doubleValue : 0;
-    CGAffineTransform t = CGAffineTransformTranslate(plusKey.transform, -dx, -dy);
-    if (!platter || !platter.window || platter.hidden) {
-        if (dx != 0 || dy != 0) {
-            plusKey.transform = t;
-            objc_setAssociatedObject(plusKey, &kDKDuoPlusDxKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(plusKey, &kDKDuoPlusDyKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return;
-    }
-    CGRect platterFrame = [platter convertRect:platter.bounds toView:nil];
-    CGRect plusFrame = [plusKey convertRect:plusKey.bounds toView:nil];
-    if (CGRectIsEmpty(platterFrame) || CGRectIsEmpty(plusFrame)) return;
-    // plusFrame 是加了旧移动量之后的位置，先把旧量减掉得到原位，
-    // 再算原位到目标的距离。之前是直接拿加了旧量的位置去算，
-    // 却套在去掉旧量的 transform 上，每次都把旧量丢掉，加号来回跳。
-    CGFloat origCX = CGRectGetMidX(plusFrame) - dx;
-    CGFloat origCY = CGRectGetMidY(plusFrame) - dy;
-    CGFloat ndx = CGRectGetMidX(platterFrame) - origCX;
-    CGFloat ndy = (CGRectGetMaxY(platterFrame) + 8 + CGRectGetHeight(plusFrame) / 2) - origCY;
-    if (fabs(ndx) > 1 || fabs(ndy) > 1) {
-        plusKey.transform = CGAffineTransformTranslate(t, ndx, ndy);
-        objc_setAssociatedObject(plusKey, &kDKDuoPlusDxKey, @(ndx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(plusKey, &kDKDuoPlusDyKey, @(ndy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else {
-        objc_setAssociatedObject(plusKey, &kDKDuoPlusDxKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(plusKey, &kDKDuoPlusDyKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!plusKey || !plusKey.superview) return;
+    if (!platter || !platter.window || platter.hidden) return; // 不动它，DYKiller 自己的布局会放回原位
+    CGRect platterFrame = [platter convertRect:platter.bounds toView:plusKey.superview];
+    if (CGRectIsEmpty(platterFrame) || CGRectIsNull(platterFrame)) return;
+    CGPoint target = CGPointMake(CGRectGetMidX(platterFrame),
+        CGRectGetMaxY(platterFrame) + 8 + CGRectGetHeight(plusKey.bounds) / 2);
+    if (fabs(plusKey.center.x - target.x) > 1 || fabs(plusKey.center.y - target.y) > 1) {
+        plusKey.center = target;
     }
 }
 
@@ -605,17 +578,12 @@ static void DKDuoFixSideBarButtonIcon(UIView *button, NSInteger index) {
     }
 }
 
-// 侧栏按钮点按转发：_UITabButton 是 UIControl，点按会走
-// sendActionsForControlEvents:。只拦截侧栏托盘里的按钮（竖托盘、靠右），
-// 按它在托盘里的上下顺序算出是第几个标签，转发去点抖音对应的真按钮。
-// 底栏玻璃条里的按钮不动（那是横托盘，DYKiller 自己的代理在管）。
+// 侧栏按钮点按：v21 只走 %orig，不再自己转发。
+// DYKiller 自己的代理（DKGlassTabBarProxy）本来就会把点按转给抖音，
+// 之前我的钩子又转了一次，等于一次点按切了两次标签，撞上播放器启动，
+// 切标签回首页偶尔没声音、停第一帧。用户早说过侧栏点按本来就是好的。
 %hook _UITabButton
 - (void)sendActionsForControlEvents:(UIControlEvents)controlEvents {
-    UIView *platter = DKDuoSideBarPlatterForButton((UIView *)self);
-    if (platter) {
-        NSInteger index = DKDuoSideBarButtonIndex((UIView *)self, platter);
-        if (index >= 0) DKDuoTapDouyinTab(nil, (NSUInteger)index);
-    }
     %orig;
 }
 
@@ -715,6 +683,21 @@ static void DKDuoFixStack(UIView *stack) {
 - (void)layoutSubviews {
     %orig;
     DKDuoSyncGlassBar();
+}
+%end
+
+// v21：玻璃栏自己的 layoutSubviews 跑完后也同步一次。
+// DYKiller 在这里重设加号 frame、调胶囊位置，我的同步跟在它后面，
+// 加号的 center 才能留在托盘正下方，不会被它一局布局就顶回原位。
+// 只对玻璃栏本身生效（delegate 是 DKGlassTabBarProxy 的那个），
+// 抖音自己的 AWEFakeTabBar / AWENormalModeTabBar 不动。
+%hook UITabBar
+- (void)layoutSubviews {
+    %orig;
+    id delegate = self.delegate;
+    if (delegate && [NSStringFromClass(((NSObject *)delegate).class) isEqualToString:@"DKGlassTabBarProxy"]) {
+        DKDuoSyncGlassBar();
+    }
 }
 %end
 
